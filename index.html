@@ -1,942 +1,1714 @@
-<!DOCTYPE html>
-<html lang="id">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
-  <title>RAMONEY — Pencatat Keuangan</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
-  <style>
-    :root {
-      --bg: #F6F9F8;
-      --surface: #FFFFFF;
-      --mint-soft: #E7F3EE;
-      --mint-border: #E2ECE7;
-      --emerald: #137A5A;
-      --emerald-dark: #0B533D;
-      --emerald-mid: #1B936D;
-      --ink: #12211B;
-      --muted: #64756E;
-      --pos: #137A5A;
-      --neg: #D14343;
-      --radius-xl: 24px;
-      --radius-lg: 20px;
-      --radius-md: 16px;
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:intl/intl.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+// ============================================================================
+// KONFIGURASI OPSIONAL SUPABASE (Isi jika ingin sync cloud + auth real-time)
+// ============================================================================
+const String kSupabaseUrl = String.fromEnvironment('SUPABASE_URL', defaultValue: '');
+const String kSupabaseAnonKey = String.fromEnvironment('SUPABASE_ANON_KEY', defaultValue: '');
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  bool supabaseReady = false;
+  if (kSupabaseUrl.isNotEmpty && kSupabaseAnonKey.isNotEmpty) {
+    try {
+      await Supabase.initialize(url: kSupabaseUrl, anonKey: kSupabaseAnonKey);
+      supabaseReady = true;
+    } catch (_) {
+      supabaseReady = false;
     }
-    * {
-      box-sizing: border-box;
-      font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  runApp(RamoneyApp(supabaseReady: supabaseReady));
+}
+
+// ============================================================================
+// DESIGN SYSTEM RAMONEY
+// ============================================================================
+class RamoneyColors {
+  static const primary = Color(0xFF171BCB);       // Royal Blue
+  static const secondary = Color(0xFFC5F000);     // Neon Lime
+  static const bgWhite = Color(0xFFFFFFFF);       // White
+  static const bgSoftBlue = Color(0xFFE5EBFF);    // Soft Blue
+  static const textPrimary = Color(0xFF10143A);   // Dark Navy
+  static const textSecondary = Color(0xFF858BA3); // Gray
+  static const success = Color(0xFF16A34A);       // Green
+  static const expense = Color(0xFFEF4444);       // Red
+}
+
+const List<String> kIncomeSources = [
+  'BCA',
+  'Bank Mandiri',
+  'BRI',
+  'BNI',
+  'BTN',
+  'CIMB Niaga',
+  'Danamon',
+  'Permata Bank',
+  'Bank Syariah Indonesia (BSI)',
+  'SeaBank',
+  'Bank Jago',
+  'blu by BCA Digital',
+  'Bank lainnya',
+  'Gaji',
+  'Bonus',
+  'Freelance',
+  'Bisnis',
+  'Investasi',
+  'Hadiah',
+  'Lainnya',
+];
+
+const List<String> kExpenseCategories = [
+  'Makanan & Minuman',
+  'Transportasi',
+  'Belanja',
+  'Tagihan',
+  'Kesehatan',
+  'Hiburan',
+  'Pendidikan',
+  'Kebutuhan Rumah',
+  'Cicilan',
+  'Donasi',
+  'Liburan',
+  'Lainnya',
+];
+
+const List<String> kGoalCategories = [
+  'Gadget',
+  'Umroh',
+  'Menikah',
+  'Kendaraan',
+  'Rumah',
+  'Liburan',
+  'Pendidikan',
+  'Dana Darurat',
+  'Investasi',
+  'Custom Goal',
+];
+
+String formatCurrency(double amount, {String code = 'IDR'}) {
+  if (code == 'USD') {
+    return NumberFormat.currency(locale: 'en_US', symbol: '\$', decimalDigits: 0).format(amount);
+  }
+  return NumberFormat.currency(locale: 'id_ID', symbol: 'Rp', decimalDigits: 0).format(amount);
+}
+
+String maskAccount(String? value) {
+  if (value == null || value.trim().isEmpty) return '••••';
+  final clean = value.trim();
+  if (clean.length <= 4) return '•••• $clean';
+  return '•••• ${clean.substring(clean.length - 4)}';
+}
+
+// ============================================================================
+// MODELS
+// ============================================================================
+class UserProfile {
+  String name;
+  String email;
+  String currency;
+  bool darkMode;
+  bool notifications;
+  String? avatarPath;
+
+  UserProfile({
+    required this.name,
+    required this.email,
+    this.currency = 'IDR',
+    this.darkMode = false,
+    this.notifications = true,
+    this.avatarPath,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        'email': email,
+        'currency': currency,
+        'darkMode': darkMode,
+        'notifications': notifications,
+        'avatarPath': avatarPath,
+      };
+
+  factory UserProfile.fromJson(Map<String, dynamic> j) => UserProfile(
+        name: j['name'] ?? 'Pengguna RAMONEY',
+        email: j['email'] ?? 'user@ramoney.app',
+        currency: j['currency'] ?? 'IDR',
+        darkMode: j['darkMode'] ?? false,
+        notifications: j['notifications'] ?? true,
+        avatarPath: j['avatarPath'],
+      );
+}
+
+class WalletItem {
+  final String id;
+  String name;
+  String provider;
+  String type; // BANK | E_WALLET | CASH
+  String? accountNumber;
+  double initialBalance;
+  double balance;
+
+  WalletItem({
+    required this.id,
+    required this.name,
+    required this.provider,
+    required this.type,
+    this.accountNumber,
+    required this.initialBalance,
+    required this.balance,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'provider': provider,
+        'type': type,
+        'accountNumber': accountNumber,
+        'initialBalance': initialBalance,
+        'balance': balance,
+      };
+
+  factory WalletItem.fromJson(Map<String, dynamic> j) => WalletItem(
+        id: j['id'],
+        name: j['name'],
+        provider: j['provider'],
+        type: j['type'] ?? 'BANK',
+        accountNumber: j['accountNumber'],
+        initialBalance: (j['initialBalance'] as num).toDouble(),
+        balance: (j['balance'] as num).toDouble(),
+      );
+}
+
+class TxItem {
+  final String id;
+  String walletId;
+  String type; // INCOME | EXPENSE
+  double amount;
+  String category;
+  String source;
+  String note;
+  String? receiptPath;
+  DateTime date;
+
+  TxItem({
+    required this.id,
+    required this.walletId,
+    required this.type,
+    required this.amount,
+    required this.category,
+    required this.source,
+    required this.note,
+    this.receiptPath,
+    required this.date,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'walletId': walletId,
+        'type': type,
+        'amount': amount,
+        'category': category,
+        'source': source,
+        'note': note,
+        'receiptPath': receiptPath,
+        'date': date.toIso8601String(),
+      };
+
+  factory TxItem.fromJson(Map<String, dynamic> j) => TxItem(
+        id: j['id'],
+        walletId: j['walletId'],
+        type: j['type'],
+        amount: (j['amount'] as num).toDouble(),
+        category: j['category'],
+        source: j['source'] ?? '',
+        note: j['note'] ?? '',
+        receiptPath: j['receiptPath'],
+        date: DateTime.tryParse(j['date'] ?? '') ?? DateTime.now(),
+      );
+}
+
+class GoalLog {
+  final String id;
+  final double delta; // + setor, - tarik
+  final String walletName;
+  final DateTime date;
+
+  GoalLog({
+    required this.id,
+    required this.delta,
+    required this.walletName,
+    required this.date,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'delta': delta,
+        'walletName': walletName,
+        'date': date.toIso8601String(),
+      };
+
+  factory GoalLog.fromJson(Map<String, dynamic> j) => GoalLog(
+        id: j['id'],
+        delta: (j['delta'] as num).toDouble(),
+        walletName: j['walletName'] ?? 'Dompet',
+        date: DateTime.tryParse(j['date'] ?? '') ?? DateTime.now(),
+      );
+}
+
+class SavingGoal {
+  final String id;
+  String title;
+  String category;
+  double targetAmount;
+  double savedAmount;
+  DateTime? deadline;
+  bool notified;
+  List<GoalLog> logs;
+
+  SavingGoal({
+    required this.id,
+    required this.title,
+    required this.category,
+    required this.targetAmount,
+    required this.savedAmount,
+    this.deadline,
+    this.notified = false,
+    List<GoalLog>? logs,
+  }) : logs = logs ?? [];
+
+  double get progress => targetAmount <= 0 ? 0 : (savedAmount / targetAmount).clamp(0.0, 1.0);
+  double get remaining => math.max(0, targetAmount - savedAmount);
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'category': category,
+        'targetAmount': targetAmount,
+        'savedAmount': savedAmount,
+        'deadline': deadline?.toIso8601String(),
+        'notified': notified,
+        'logs': logs.map((e) => e.toJson()).toList(),
+      };
+
+  factory SavingGoal.fromJson(Map<String, dynamic> j) => SavingGoal(
+        id: j['id'],
+        title: j['title'],
+        category: j['category'],
+        targetAmount: (j['targetAmount'] as num).toDouble(),
+        savedAmount: (j['savedAmount'] as num).toDouble(),
+        deadline: j['deadline'] != null ? DateTime.tryParse(j['deadline']) : null,
+        notified: j['notified'] ?? false,
+        logs: ((j['logs'] as List?) ?? []).map((e) => GoalLog.fromJson(e)).toList(),
+      );
+}
+
+// ============================================================================
+// STATE CONTROLLER (PERSISTENT + VALIDATION + ATOMIC CALCULATION)
+// ============================================================================
+class RamoneyController extends ChangeNotifier {
+  static const _storageKey = 'ramoney_state_v1';
+  final bool supabaseReady;
+
+  bool isAuthenticated = false;
+  bool hideBalances = false;
+  UserProfile profile = UserProfile(name: 'Rama Pratama', email: 'rama@ramoney.app');
+  List<WalletItem> wallets = [];
+  List<TxItem> transactions = [];
+  List<SavingGoal> goals = [];
+
+  RamoneyController({required this.supabaseReady}) {
+    _seedDefaultData();
+    loadFromDisk();
+  }
+
+  void _seedDefaultData() {
+    wallets = [
+      WalletItem(id: 'w1', name: 'BCA Utama', provider: 'BCA', type: 'BANK', accountNumber: '8820194821', initialBalance: 1500000, balance: 1500000),
+      WalletItem(id: 'w2', name: 'Mandiri Tabungan', provider: 'Mandiri', type: 'BANK', accountNumber: '1240091827', initialBalance: 1500000, balance: 1500000),
+      WalletItem(id: 'w3', name: 'GoPay', provider: 'GoPay', type: 'E_WALLET', accountNumber: '081234567890', initialBalance: 500000, balance: 500000),
+      WalletItem(id: 'w4', name: 'BRI Simpedes', provider: 'BRI', type: 'BANK', accountNumber: '0091827364', initialBalance: 2000000, balance: 2000000),
+      WalletItem(id: 'w5', name: 'DANA', provider: 'DANA', type: 'E_WALLET', accountNumber: '081298765432', initialBalance: 750000, balance: 750000),
+    ];
+    goals = [
+      SavingGoal(
+        id: 'g1',
+        title: 'Beli iPhone',
+        category: 'Gadget',
+        targetAmount: 15000000,
+        savedAmount: 5000000,
+        deadline: DateTime.now().add(const Duration(days: 180)),
+        logs: [
+          GoalLog(id: 'gl1', delta: 5000000, walletName: 'BCA Utama', date: DateTime.now().subtract(const Duration(days: 10))),
+        ],
+      ),
+    ];
+    transactions = [
+      TxItem(
+        id: 't1',
+        walletId: 'w1',
+        type: 'INCOME',
+        amount: 1500000,
+        category: 'Gaji',
+        source: 'BCA',
+        note: 'Saldo awal / pemasukan',
+        date: DateTime.now(),
+      ),
+    ];
+  }
+
+  Future<void> loadFromDisk() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_storageKey);
+    if (raw == null) return;
+    try {
+      final data = jsonDecode(raw) as Map<String, dynamic>;
+      isAuthenticated = data['isAuthenticated'] ?? false;
+      if (data['profile'] != null) profile = UserProfile.fromJson(data['profile']);
+      if (data['wallets'] != null) {
+        wallets = (data['wallets'] as List).map((e) => WalletItem.fromJson(e)).toList();
+      }
+      if (data['transactions'] != null) {
+        transactions = (data['transactions'] as List).map((e) => TxItem.fromJson(e)).toList();
+      }
+      if (data['goals'] != null) {
+        goals = (data['goals'] as List).map((e) => SavingGoal.fromJson(e)).toList();
+      }
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> _saveToDisk() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _storageKey,
+      jsonEncode({
+        'isAuthenticated': isAuthenticated,
+        'profile': profile.toJson(),
+        'wallets': wallets.map((e) => e.toJson()).toList(),
+        'transactions': transactions.map((e) => e.toJson()).toList(),
+        'goals': goals.map((e) => e.toJson()).toList(),
+      }),
+    );
+  }
+
+  double get totalBalance => wallets.fold(0, (sum, w) => sum + w.balance);
+
+  double sumByTypeInMonth(String type, DateTime month) {
+    return transactions
+        .where((t) => t.type == type && t.date.year == month.year && t.date.month == month.month)
+        .fold(0.0, (s, t) => s + t.amount);
+  }
+
+  WalletItem? walletById(String id) {
+    for (final w in wallets) {
+      if (w.id == id) return w;
     }
-    body {
-      margin: 0;
-      background: radial-gradient(circle at 15% 10%, #DFF1EA 0%, #EDF4F1 48%, #E4ECE9 100%);
-      color: var(--ink);
-      display: flex;
-      justify-content: center;
-      min-height: 100vh;
+    return null;
+  }
+
+  Future<void> signIn(String email, String password) async {
+    if (email.trim().isEmpty || password.length < 6) {
+      throw Exception('Email wajib diisi dan password minimal 6 karakter.');
     }
-    .phone {
-      width: 100%;
-      max-width: 420px;
-      min-height: 100vh;
-      background: var(--bg);
-      position: relative;
-      display: flex;
-      flex-direction: column;
-      padding-bottom: 92px;
-      box-shadow: 0 24px 60px rgba(18, 33, 27, 0.12);
+    if (supabaseReady) {
+      await Supabase.instance.client.auth.signInWithPassword(email: email.trim(), password: password);
     }
-    .screen { display: none; padding: 20px 18px; animation: fade .2s ease; }
-    .screen.active { display: block; }
-    @keyframes fade { from { opacity: .45; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+    profile.email = email.trim();
+    isAuthenticated = true;
+    await _saveToDisk();
+    notifyListeners();
+  }
 
-    .ico {
-      width: 18px;
-      height: 18px;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      flex-shrink: 0;
-      line-height: 0;
+  Future<void> signUp(String name, String email, String password) async {
+    if (name.trim().isEmpty || !email.contains('@') || password.length < 6) {
+      throw Exception('Lengkapi nama, email valid, dan password minimal 6 karakter.');
     }
-    .ico svg { width: 100%; height: 100%; fill: currentColor; display: block; }
-
-    /* Splash */
-    .splash-screen {
-      min-height: 100vh;
-      background: linear-gradient(165deg, #E8F5F0 0%, #F7FAF9 45%, #DCEEE7 100%);
-      padding: 28px 22px 32px;
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
+    if (supabaseReady) {
+      await Supabase.instance.client.auth.signUp(email: email.trim(), password: password);
     }
-    .splash-header { display: flex; justify-content: space-between; align-items: center; }
-    .splash-brand {
-      display: inline-flex; align-items: center; gap: 9px;
-      font-size: 18px; font-weight: 800; color: var(--emerald-dark); letter-spacing: -0.3px;
+    profile.name = name.trim();
+    profile.email = email.trim();
+    isAuthenticated = true;
+    await _saveToDisk();
+    notifyListeners();
+  }
+
+  Future<void> logout() async {
+    if (supabaseReady) {
+      try {
+        await Supabase.instance.client.auth.signOut();
+      } catch (_) {}
     }
-    .splash-brand-mark {
-      width: 34px; height: 34px; border-radius: 11px;
-      background: var(--emerald); color: #fff;
-      display: flex; align-items: center; justify-content: center;
+    isAuthenticated = false;
+    await _saveToDisk();
+    notifyListeners();
+  }
+
+  Future<void> addWallet({
+    required String name,
+    required String provider,
+    required String type,
+    String? accountNumber,
+    required double initialBalance,
+  }) async {
+    if (name.trim().isEmpty || initialBalance < 0) throw Exception('Data dompet tidak valid.');
+    wallets.add(
+      WalletItem(
+        id: 'w_${DateTime.now().microsecondsSinceEpoch}',
+        name: name.trim(),
+        provider: provider,
+        type: type,
+        accountNumber: accountNumber?.trim(),
+        initialBalance: initialBalance,
+        balance: initialBalance,
+      ),
+    );
+    await _saveToDisk();
+    notifyListeners();
+  }
+
+  Future<void> editWallet(String id, {required String name, required double initialBalance}) async {
+    final w = walletById(id);
+    if (w == null) return;
+    final diff = initialBalance - w.initialBalance;
+    w.name = name.trim();
+    w.initialBalance = initialBalance;
+    w.balance = math.max(0, w.balance + diff);
+    await _saveToDisk();
+    notifyListeners();
+  }
+
+  Future<void> deleteWallet(String id) async {
+    wallets.removeWhere((w) => w.id == id);
+    await _saveToDisk();
+    notifyListeners();
+  }
+
+  Future<void> transferWallet({
+    required String fromId,
+    required String toId,
+    required double amount,
+  }) async {
+    if (fromId == toId) throw Exception('Dompet asal dan tujuan tidak boleh sama.');
+    if (amount <= 0) throw Exception('Nominal transfer harus lebih dari 0.');
+    final from = walletById(fromId);
+    final to = walletById(toId);
+    if (from == null || to == null) throw Exception('Dompet tidak ditemukan.');
+    if (from.balance < amount) throw Exception('Saldo dompet asal tidak mencukupi.');
+    from.balance -= amount;
+    to.balance += amount;
+    await _saveToDisk();
+    notifyListeners();
+  }
+
+  Future<void> addTransaction({
+    required String walletId,
+    required String type,
+    required double amount,
+    required String category,
+    required String source,
+    required String note,
+    String? receiptPath,
+    required DateTime date,
+  }) async {
+    if (amount <= 0) throw Exception('Nominal harus lebih dari 0.');
+    final w = walletById(walletId);
+    if (w == null) throw Exception('Pilih dompet terlebih dahulu.');
+    if (type == 'EXPENSE' && w.balance < amount) {
+      throw Exception('Saldo ${w.name} tidak mencukupi.');
     }
-    .lang-pill {
-      border: 1px solid var(--mint-border); background: var(--surface); color: var(--emerald-dark);
-      border-radius: 999px; padding: 6px 12px; font-size: 11px; font-weight: 800; cursor: pointer;
+    w.balance += type == 'INCOME' ? amount : -amount;
+    transactions.insert(
+      0,
+      TxItem(
+        id: 't_${DateTime.now().microsecondsSinceEpoch}',
+        walletId: walletId,
+        type: type,
+        amount: amount,
+        category: category,
+        source: source,
+        note: note.trim(),
+        receiptPath: receiptPath,
+        date: date,
+      ),
+    );
+    await _saveToDisk();
+    notifyListeners();
+  }
+
+  Future<void> updateTransaction(TxItem updated) async {
+    final idx = transactions.indexWhere((t) => t.id == updated.id);
+    if (idx == -1) return;
+    final old = transactions[idx];
+    final oldWallet = walletById(old.walletId);
+    if (oldWallet != null) {
+      oldWallet.balance -= old.type == 'INCOME' ? old.amount : -old.amount;
     }
-    .splash-hero-card {
-      background: var(--surface); border: 1px solid var(--mint-border); border-radius: 26px;
-      padding: 22px; margin: 22px 0; box-shadow: 0 12px 30px rgba(19, 122, 90, 0.07);
+    final newWallet = walletById(updated.walletId);
+    if (newWallet == null) throw Exception('Dompet tidak ditemukan.');
+    if (updated.type == 'EXPENSE' && newWallet.balance < updated.amount) {
+      if (oldWallet != null) oldWallet.balance += old.type == 'INCOME' ? old.amount : -old.amount;
+      throw Exception('Saldo ${newWallet.name} tidak mencukupi.');
     }
-    .splash-title { font-size: 34px; line-height: 1.08; font-weight: 800; letter-spacing: -0.9px; color: var(--ink); margin: 0 0 10px; }
-    .splash-sub { font-size: 14px; line-height: 1.55; color: var(--muted); margin: 0 0 18px; }
-    .splash-preview-strip { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-    .splash-mini { background: var(--mint-soft); border-radius: 16px; padding: 12px; }
-    .splash-mini span { font-size: 11px; color: var(--muted); font-weight: 600; display: block; }
-    .splash-mini strong { font-size: 15px; color: var(--emerald-dark); font-weight: 800; }
+    newWallet.balance += updated.type == 'INCOME' ? updated.amount : -updated.amount;
+    transactions[idx] = updated;
+    await _saveToDisk();
+    notifyListeners();
+  }
 
-    .btn-emerald {
-      width: 100%; border: 0; border-radius: 14px; padding: 15px 20px;
-      font-size: 15px; font-weight: 700; background: var(--emerald); color: #fff; cursor: pointer;
-      box-shadow: 0 10px 22px rgba(19, 122, 90, 0.22);
+  Future<void> deleteTransaction(String id) async {
+    final idx = transactions.indexWhere((t) => t.id == id);
+    if (idx == -1) return;
+    final tx = transactions[idx];
+    final w = walletById(tx.walletId);
+    if (w != null) {
+      w.balance -= tx.type == 'INCOME' ? tx.amount : -tx.amount;
     }
-    .btn-soft {
-      width: 100%; border: 1px solid var(--mint-border); border-radius: 14px; padding: 14px 18px;
-      font-size: 14px; font-weight: 700; background: var(--surface); color: var(--emerald-dark); cursor: pointer; margin-top: 10px;
+    transactions.removeAt(idx);
+    await _saveToDisk();
+    notifyListeners();
+  }
+
+  Future<void> addGoal({
+    required String title,
+    required String category,
+    required double targetAmount,
+    DateTime? deadline,
+  }) async {
+    if (title.trim().isEmpty || targetAmount <= 0) throw Exception('Target tidak valid.');
+    goals.add(
+      SavingGoal(
+        id: 'g_${DateTime.now().microsecondsSinceEpoch}',
+        title: title.trim(),
+        category: category,
+        targetAmount: targetAmount,
+        savedAmount: 0,
+        deadline: deadline,
+      ),
+    );
+    await _saveToDisk();
+    notifyListeners();
+  }
+
+  Future<bool> adjustGoal({
+    required String goalId,
+    required String walletId,
+    required double delta, // positif = tambah, negatif = kurangi
+  }) async {
+    final goal = goals.firstWhere((g) => g.id == goalId);
+    final wallet = walletById(walletId);
+    if (wallet == null) throw Exception('Dompet tidak ditemukan.');
+    if (delta > 0 && wallet.balance < delta) throw Exception('Saldo dompet tidak cukup.');
+    if (delta < 0 && goal.savedAmount < delta.abs()) throw Exception('Dana target tidak cukup.');
+
+    wallet.balance -= delta;
+    final wasNotified = goal.notified;
+    goal.savedAmount += delta;
+    goal.logs.insert(0, GoalLog(id: 'gl_${DateTime.now().microsecondsSinceEpoch}', delta: delta, walletName: wallet.name, date: DateTime.now()));
+
+    final reachedNow = goal.savedAmount >= goal.targetAmount && !wasNotified;
+    if (goal.savedAmount >= goal.targetAmount) goal.notified = true;
+    await _saveToDisk();
+    notifyListeners();
+    return reachedNow;
+  }
+
+  Future<void> deleteGoal(String id) async {
+    goals.removeWhere((g) => g.id == id);
+    await _saveToDisk();
+    notifyListeners();
+  }
+
+  void toggleHideBalances() {
+    hideBalances = !hideBalances;
+    notifyListeners();
+  }
+
+  Future<void> updateProfile({required String name, required String email, String? avatarPath}) async {
+    profile.name = name.trim();
+    profile.email = email.trim();
+    if (avatarPath != null) profile.avatarPath = avatarPath;
+    await _saveToDisk();
+    notifyListeners();
+  }
+
+  Future<void> updatePreferences({String? currency, bool? darkMode, bool? notifications}) async {
+    if (currency != null) profile.currency = currency;
+    if (darkMode != null) profile.darkMode = darkMode;
+    if (notifications != null) profile.notifications = notifications;
+    await _saveToDisk();
+    notifyListeners();
+  }
+}
+
+// ============================================================================
+// APP ROOT & AUTH GATE
+// ============================================================================
+class RamoneyApp extends StatefulWidget {
+  final bool supabaseReady;
+  const RamoneyApp({super.key, required this.supabaseReady});
+
+  @override
+  State<RamoneyApp> createState() => _RamoneyAppState();
+}
+
+class _RamoneyAppState extends State<RamoneyApp> {
+  late final RamoneyController controller;
+
+  @override
+  void initState() {
+    super.initState();
+    controller = RamoneyController(supabaseReady: widget.supabaseReady);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: controller,
+      builder: (context, _) {
+        final dark = controller.profile.darkMode;
+        return MaterialApp(
+          title: 'RAMONEY',
+          debugShowCheckedModeBanner: false,
+          theme: ThemeData(
+            useMaterial3: true,
+            brightness: dark ? Brightness.dark : Brightness.light,
+            colorScheme: ColorScheme.fromSeed(
+              seedColor: RamoneyColors.primary,
+              primary: RamoneyColors.primary,
+              secondary: RamoneyColors.secondary,
+              brightness: dark ? Brightness.dark : Brightness.light,
+            ),
+            scaffoldBackgroundColor: dark ? const Color(0xFF0A0E24) : RamoneyColors.bgWhite,
+          ),
+          home: controller.isAuthenticated
+              ? RamoneyShell(controller: controller)
+              : AuthScreen(controller: controller),
+        );
+      },
+    );
+  }
+}
+
+class AuthScreen extends StatefulWidget {
+  final RamoneyController controller;
+  const AuthScreen({super.key, required this.controller});
+
+  @override
+  State<AuthScreen> createState() => _AuthScreenState();
+}
+
+class _AuthScreenState extends State<AuthScreen> {
+  bool isRegister = false;
+  final nameCtrl = TextEditingController(text: 'Rama Pratama');
+  final emailCtrl = TextEditingController(text: 'rama@ramoney.app');
+  final passCtrl = TextEditingController(text: '123456');
+  String? error;
+
+  Future<void> _submit() async {
+    setState(() => error = null);
+    try {
+      if (isRegister) {
+        await widget.controller.signUp(nameCtrl.text, emailCtrl.text, passCtrl.text);
+      } else {
+        await widget.controller.signIn(emailCtrl.text, passCtrl.text);
+      }
+    } catch (e) {
+      setState(() => error = e.toString().replaceFirst('Exception: ', ''));
     }
-    .legal-copy { font-size: 12px; color: var(--muted); text-align: center; margin-top: 14px; line-height: 1.5; }
-    .legal-copy span { color: var(--emerald); font-weight: 700; cursor: pointer; }
+  }
 
-    /* Auth */
-    .auth-wrap { min-height: 84vh; display: flex; flex-direction: column; justify-content: center; }
-    .auth-pill { display: inline-flex; align-items: center; gap: 6px; background: var(--mint-soft); color: var(--emerald-dark); padding: 6px 12px; border-radius: 999px; font-weight: 700; font-size: 12px; width: fit-content; }
-    .field-label { display: block; font-size: 12px; font-weight: 700; color: var(--muted); margin-top: 12px; }
-    .input-box { width: 100%; padding: 12px 14px; margin-top: 6px; border-radius: 14px; border: 1px solid var(--mint-border); background: var(--surface); font-size: 14px; color: var(--ink); }
-    .input-box:focus { outline: 2px solid rgba(19, 122, 90, 0.22); border-color: var(--emerald); }
-    .error-msg { color: var(--neg); font-size: 12px; margin-top: 8px; min-height: 16px; }
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Spacer(),
+              Container(
+                padding: const EdgeInsets.all(24),
+                decoration: BoxDecoration(
+                  color: RamoneyColors.primary,
+                  borderRadius: BorderRadius.circular(28),
+                ),
+                child: Column(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: RamoneyColors.secondary,
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: const Text('R', style: TextStyle(fontSize: 32, fontWeight: FontWeight.w900, color: RamoneyColors.textPrimary)),
+                    ),
+                    const SizedBox(height: 12),
+                    const Text('RAMONEY', style: TextStyle(color: Colors.white, fontSize: 26, fontWeight: FontWeight.w800, letterSpacing: 1.5)),
+                    const Text('Personal Finance Management', style: TextStyle(color: Colors.white70)),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 24),
+              if (isRegister) ...[
+                TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Nama Lengkap', border: OutlineInputBorder())),
+                const SizedBox(height: 12),
+              ],
+              TextField(controller: emailCtrl, decoration: const InputDecoration(labelText: 'Email', border: OutlineInputBorder())),
+              const SizedBox(height: 12),
+              TextField(controller: passCtrl, obscureText: true, decoration: const InputDecoration(labelText: 'Password', border: OutlineInputBorder())),
+              if (error != null) ...[
+                const SizedBox(height: 10),
+                Text(error!, style: const TextStyle(color: RamoneyColors.expense)),
+              ],
+              const SizedBox(height: 18),
+              FilledButton(
+                style: FilledButton.styleFrom(backgroundColor: RamoneyColors.primary, padding: const EdgeInsets.symmetric(vertical: 14)),
+                onPressed: _submit,
+                child: Text(isRegister ? 'Daftar RAMONEY' : 'Masuk'),
+              ),
+              TextButton(
+                onPressed: () => setState(() => isRegister = !isRegister),
+                child: Text(isRegister ? 'Sudah punya akun? Masuk' : 'Belum punya akun? Daftar'),
+              ),
+              const Spacer(),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
 
-    /* Shared Top Bar & Balance Card */
-    .top-bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; gap: 8px; }
-    .greet-title { font-size: 19px; font-weight: 800; margin: 0; color: var(--ink); letter-spacing: -0.3px; }
-    .greet-sub { font-size: 12px; color: var(--muted); margin: 2px 0 0; }
-    .top-actions { display: flex; gap: 6px; align-items: center; flex-shrink: 0; }
-    .icon-btn {
-      width: 38px; height: 38px; border-radius: 12px; border: 1px solid var(--mint-border);
-      background: var(--surface); color: var(--emerald-dark);
-      display: flex; align-items: center; justify-content: center; cursor: pointer; padding: 0;
+// ============================================================================
+// MAIN SHELL (5 BOTTOM NAV + DOMPET SHEET)
+// ============================================================================
+class RamoneyShell extends StatefulWidget {
+  final RamoneyController controller;
+  const RamoneyShell({super.key, required this.controller});
+
+  @override
+  State<RamoneyShell> createState() => _RamoneyShellState();
+}
+
+class _RamoneyShellState extends State<RamoneyShell> {
+  int _tab = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.controller;
+    return Scaffold(
+      body: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 200),
+        child: KeyedSubtree(
+          key: ValueKey(_tab),
+          child: switch (_tab) {
+            0 => HomeTab(controller: c, onOpenTab: (i) => setState(() => _tab = i), onOpenWallets: () => _openWalletsSheet(context, c)),
+            1 => AnalyticsTab(controller: c),
+            2 => TransactionsTab(controller: c),
+            3 => GoalsTab(controller: c),
+            _ => ProfileTab(controller: c),
+          },
+        ),
+      ),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _tab,
+        backgroundColor: RamoneyColors.primary,
+        indicatorColor: RamoneyColors.secondary,
+        labelTextStyle: WidgetStateProperty.all(const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600)),
+        onDestinationSelected: (i) => setState(() => _tab = i),
+        destinations: const [
+          NavigationDestination(icon: Icon(Icons.home_outlined, color: Colors.white70), selectedIcon: Icon(Icons.home, color: RamoneyColors.textPrimary), label: 'Home'),
+          NavigationDestination(icon: Icon(Icons.bar_chart_outlined, color: Colors.white70), selectedIcon: Icon(Icons.bar_chart, color: RamoneyColors.textPrimary), label: 'Analytics'),
+          NavigationDestination(icon: Icon(Icons.receipt_long_outlined, color: Colors.white70), selectedIcon: Icon(Icons.receipt_long, color: RamoneyColors.textPrimary), label: 'Transaksi'),
+          NavigationDestination(icon: Icon(Icons.savings_outlined, color: Colors.white70), selectedIcon: Icon(Icons.savings, color: RamoneyColors.textPrimary), label: 'Target'),
+          NavigationDestination(icon: Icon(Icons.person_outline, color: Colors.white70), selectedIcon: Icon(Icons.person, color: RamoneyColors.textPrimary), label: 'Profil'),
+        ],
+      ),
+    );
+  }
+}
+
+void _openWalletsSheet(BuildContext context, RamoneyController c) {
+  showModalBottomSheet(
+    context: context,
+    isScrollControlled: true,
+    shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+    builder: (_) => FractionallySizedBox(heightFactor: 0.9, child: WalletsView(controller: c)),
+  );
+}
+
+// ============================================================================
+// 1. HOME / DASHBOARD
+// ============================================================================
+class HomeTab extends StatelessWidget {
+  final RamoneyController controller;
+  final ValueChanged<int> onOpenTab;
+  final VoidCallback onOpenWallets;
+  const HomeTab({super.key, required this.controller, required this.onOpenTab, required this.onOpenWallets});
+
+  @override
+  Widget build(BuildContext context) {
+    final now = DateTime.now();
+    final income = controller.sumByTypeInMonth('INCOME', now);
+    final expense = controller.sumByTypeInMonth('EXPENSE', now);
+    final cur = controller.profile.currency;
+
+    return SafeArea(
+      child: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Halo, ${controller.profile.name}', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+                  const Text('Ringkasan keuangan pribadi', style: TextStyle(color: RamoneyColors.textSecondary, fontSize: 12)),
+                ],
+              ),
+              TextButton.icon(
+                onPressed: onOpenWallets,
+                icon: const Icon(Icons.account_balance_wallet),
+                label: const Text('Dompet'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(20),
+            decoration: BoxDecoration(
+              color: RamoneyColors.primary,
+              borderRadius: BorderRadius.circular(24),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text('Total Seluruh Saldo', style: TextStyle(color: Colors.white70)),
+                    IconButton(
+                      onPressed: controller.toggleHideBalances,
+                      icon: Icon(controller.hideBalances ? Icons.visibility_off : Icons.visibility, color: RamoneyColors.secondary),
+                    ),
+                  ],
+                ),
+                Text(
+                  controller.hideBalances ? '••••••••' : formatCurrency(controller.totalBalance, code: cur),
+                  style: const TextStyle(color: RamoneyColors.secondary, fontSize: 28, fontWeight: FontWeight.w900),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    Expanded(child: _StatPill(label: 'Masuk Bulan Ini', value: formatCurrency(income, code: cur), color: RamoneyColors.success)),
+                    const SizedBox(width: 10),
+                    Expanded(child: _StatPill(label: 'Keluar Bulan Ini', value: formatCurrency(expense, code: cur), color: RamoneyColors.expense)),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              Expanded(child: _QuickAction(icon: Icons.add_circle, label: '+ Masuk', onTap: () => _openTxDialog(context, controller, 'INCOME'))),
+              const SizedBox(width: 8),
+              Expanded(child: _QuickAction(icon: Icons.remove_circle, label: '- Keluar', onTap: () => _openTxDialog(context, controller, 'EXPENSE'))),
+              const SizedBox(width: 8),
+              Expanded(child: _QuickAction(icon: Icons.account_balance_wallet, label: '+ Dompet', onTap: onOpenWallets)),
+              const SizedBox(width: 8),
+              Expanded(child: _QuickAction(icon: Icons.insights, label: 'Laporan', onTap: () => onOpenTab(1))),
+            ],
+          ),
+          const SizedBox(height: 18),
+          const Text('Recent Transactions', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 8),
+          if (controller.transactions.isEmpty)
+            const Card(child: Padding(padding: EdgeInsets.all(16), child: Text('Belum ada transaksi.')))
+          else
+            ...controller.transactions.take(5).map((t) {
+              final isInc = t.type == 'INCOME';
+              return Card(
+                color: RamoneyColors.bgSoftBlue.withOpacity(0.45),
+                child: ListTile(
+                  leading: Icon(isInc ? Icons.arrow_downward : Icons.arrow_upward, color: isInc ? RamoneyColors.success : RamoneyColors.expense),
+                  title: Text(t.category, style: const TextStyle(fontWeight: FontWeight.w700)),
+                  subtitle: Text('${t.source} • ${DateFormat('dd MMM yyyy').format(t.date)}'),
+                  trailing: Text(
+                    '${isInc ? '+' : '-'}${formatCurrency(t.amount, code: cur)}',
+                    style: TextStyle(fontWeight: FontWeight.w800, color: isInc ? RamoneyColors.success : RamoneyColors.expense),
+                  ),
+                ),
+              );
+            }),
+        ],
+      ),
+    );
+  }
+}
+
+class _StatPill extends StatelessWidget {
+  final String label;
+  final String value;
+  final Color color;
+  const _StatPill({required this.label, required this.value, required this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(color: Colors.white.withOpacity(0.14), borderRadius: BorderRadius.circular(16)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: const TextStyle(color: Colors.white70, fontSize: 11)),
+          const SizedBox(height: 4),
+          Text(value, style: TextStyle(color: color == RamoneyColors.success ? RamoneyColors.secondary : Colors.white, fontWeight: FontWeight.w700)),
+        ],
+      ),
+    );
+  }
+}
+
+class _QuickAction extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  const _QuickAction({required this.icon, required this.label, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(16),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        decoration: BoxDecoration(color: RamoneyColors.bgSoftBlue, borderRadius: BorderRadius.circular(16)),
+        child: Column(
+          children: [
+            Icon(icon, color: RamoneyColors.primary),
+            const SizedBox(height: 4),
+            Text(label, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: RamoneyColors.textPrimary)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ============================================================================
+// 2. ANALYTICS
+// ============================================================================
+class AnalyticsTab extends StatefulWidget {
+  final RamoneyController controller;
+  const AnalyticsTab({super.key, required this.controller});
+
+  @override
+  State<AnalyticsTab> createState() => _AnalyticsTabState();
+}
+
+class _AnalyticsTabState extends State<AnalyticsTab> {
+  String period = 'Bulanan';
+  DateTimeRange? customRange;
+
+  List<TxItem> get filtered {
+    final now = DateTime.now();
+    return widget.controller.transactions.where((t) {
+      if (period == 'Mingguan') return now.difference(t.date).inDays <= 7;
+      if (period == 'Tahunan') return t.date.year == now.year;
+      if (period == 'Custom' && customRange != null) {
+        return !t.date.isBefore(customRange!.start) && !t.date.isAfter(customRange!.end.add(const Duration(days: 1)));
+      }
+      return t.date.year == now.year && t.date.month == now.month;
+    }).toList();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final list = filtered;
+    final income = list.where((t) => t.type == 'INCOME').fold(0.0, (s, t) => s + t.amount);
+    final expense = list.where((t) => t.type == 'EXPENSE').fold(0.0, (s, t) => s + t.amount);
+    final cur = widget.controller.profile.currency;
+
+    final byCat = <String, double>{};
+    for (final t in list.where((t) => t.type == 'EXPENSE')) {
+      byCat[t.category] = (byCat[t.category] ?? 0) + t.amount;
     }
-    .balance-card {
-      background: linear-gradient(135deg, var(--emerald-mid) 0%, var(--emerald) 48%, var(--emerald-dark) 100%);
-      color: #fff; border-radius: var(--radius-xl); padding: 20px;
-      box-shadow: 0 14px 28px rgba(11, 83, 61, 0.22);
-    }
-    .balance-top { display: flex; justify-content: space-between; align-items: center; font-size: 12px; opacity: .9; font-weight: 600; }
-    .balance-amount { font-size: 29px; font-weight: 800; margin: 8px 0 12px; letter-spacing: -0.6px; }
-    .cashflow-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-    .cash-box { background: rgba(255, 255, 255, 0.14); border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 14px; padding: 10px 12px; }
-    .cash-box span { font-size: 11px; color: #DDF3EA; display: block; }
-    .cash-box strong { font-size: 14px; color: #fff; font-weight: 700; }
+    final topCat = byCat.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
 
-    /* Quick Actions */
-    .actions { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 16px 0 18px; }
-    .action-item { display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: 11px; font-weight: 700; color: var(--ink); cursor: pointer; }
-    .action-box { width: 100%; height: 48px; border-radius: 16px; background: var(--mint-soft); color: var(--emerald-dark); border: 1px solid var(--mint-border); display: flex; align-items: center; justify-content: center; }
-    .action-box .ico { width: 19px; height: 19px; }
-
-    /* Filter & Search */
-    .filter-row { display: flex; gap: 6px; margin-bottom: 12px; flex-wrap: wrap; align-items: center; }
-    .chip { border: 1px solid var(--mint-border); background: var(--surface); color: var(--muted); border-radius: 999px; padding: 6px 12px; font-size: 12px; font-weight: 700; cursor: pointer; }
-    .chip.active { background: var(--emerald); color: #fff; border-color: var(--emerald); }
-
-    /* Section & Transactions */
-    .section-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
-    .section-head h3 { margin: 0; font-size: 15px; font-weight: 800; color: var(--ink); }
-    .tx-list { display: flex; flex-direction: column; gap: 10px; }
-    .tx-item { background: var(--surface); border-radius: var(--radius-md); padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; border: 1px solid var(--mint-border); gap: 10px; }
-    .tx-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
-    .tx-avatar { width: 42px; height: 42px; border-radius: 13px; background: var(--mint-soft); color: var(--emerald-dark); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
-    .tx-avatar.exp { background: #FDECEC; color: var(--neg); }
-    .tx-avatar .ico { width: 19px; height: 19px; }
-    .tx-name { font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .tx-meta { font-size: 11px; color: var(--muted); margin-top: 2px; }
-    .tx-right { text-align: right; flex-shrink: 0; }
-    .tx-amt.pos { color: var(--pos); font-weight: 800; font-size: 13px; }
-    .tx-amt.neg { color: var(--neg); font-weight: 800; font-size: 13px; }
-    .del-link { border: 0; background: none; color: var(--muted); font-size: 11px; font-weight: 700; cursor: pointer; padding: 2px 0; }
-    .del-link:hover { color: var(--neg); }
-
-    /* Analytics */
-    .tabs { display: flex; gap: 8px; margin-bottom: 14px; background: var(--mint-soft); padding: 4px; border-radius: 14px; }
-    .tab { flex: 1; border: 0; padding: 9px 14px; border-radius: 11px; background: transparent; color: var(--muted); font-weight: 700; font-size: 12px; cursor: pointer; }
-    .tab.active { background: var(--emerald); color: #fff; }
-    .kpi-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
-    .kpi-soft { background: var(--mint-soft); color: var(--emerald-dark); border-radius: 18px; padding: 14px; border: 1px solid var(--mint-border); }
-    .kpi-emerald { background: var(--emerald); color: #fff; border-radius: 18px; padding: 14px; }
-    .card { background: var(--surface); border-radius: var(--radius-lg); padding: 16px; margin-bottom: 12px; border: 1px solid var(--mint-border); }
-    .budget-row { margin-bottom: 12px; }
-    .budget-row:last-child { margin-bottom: 0; }
-    .budget-head { display: flex; justify-content: space-between; font-size: 12px; font-weight: 700; margin-bottom: 6px; }
-    .bar-track { height: 8px; border-radius: 999px; background: var(--mint-soft); overflow: hidden; }
-    .bar-fill { height: 100%; background: var(--emerald); border-radius: 999px; }
-    .bar-fill.warn { background: var(--neg); }
-
-    /* Dompet */
-    .wallet-grid { display: flex; flex-direction: column; gap: 11px; }
-    .bank-card { border-radius: 20px; padding: 16px; color: #fff; background: linear-gradient(135deg, var(--emerald-mid), var(--emerald-dark)); display: flex; justify-content: space-between; align-items: center; }
-    .bank-card.alt { background: var(--surface); color: var(--ink); border: 1px solid var(--mint-border); }
-    .bank-tag { display: inline-block; font-size: 11px; font-weight: 800; background: rgba(255,255,255,.18); color: #fff; padding: 3px 9px; border-radius: 999px; margin-bottom: 6px; }
-    .bank-card.alt .bank-tag { background: var(--mint-soft); color: var(--emerald-dark); }
-    .bank-actions { display: flex; gap: 6px; margin-top: 10px; flex-wrap: wrap; }
-    .mini-btn { border: 0; border-radius: 10px; padding: 6px 11px; font-size: 11px; font-weight: 700; cursor: pointer; background: #fff; color: var(--emerald-dark); }
-    .bank-card.alt .mini-btn { background: var(--emerald); color: #fff; }
-    .mini-btn.ghost { background: rgba(255,255,255,.18); color: #fff; }
-    .bank-card.alt .mini-btn.ghost { background: var(--mint-soft); color: var(--neg); }
-
-    /* Akun */
-    .menu-list { display: flex; flex-direction: column; gap: 9px; }
-    .menu-row { background: var(--surface); border-radius: 16px; padding: 14px 16px; border: 1px solid var(--mint-border); display: flex; justify-content: space-between; align-items: center; cursor: pointer; font-size: 14px; font-weight: 700; width: 100%; color: var(--ink); }
-    .menu-left { display: flex; align-items: center; gap: 11px; color: var(--emerald-dark); }
-
-    /* Modals */
-    .modal { display: none; position: fixed; inset: 0; background: rgba(18, 33, 27, 0.45); align-items: flex-end; justify-content: center; z-index: 50; }
-    .modal.open { display: flex; }
-    .sheet { width: 100%; max-width: 420px; background: var(--bg); border-radius: 26px 26px 0 0; padding: 20px; max-height: 90vh; overflow-y: auto; }
-    .sheet input, .sheet select { width: 100%; padding: 12px; margin: 6px 0 12px; border-radius: 14px; border: 1px solid var(--mint-border); font-size: 14px; background: var(--surface); color: var(--ink); }
-
-    /* Bottom Nav */
-    .nav { position: fixed; bottom: 0; width: 100%; max-width: 420px; background: rgba(255, 255, 255, 0.96); backdrop-filter: blur(10px); border-top: 1px solid var(--mint-border); display: grid; grid-template-columns: repeat(5, 1fr); padding: 8px 8px 12px; align-items: center; z-index: 20; }
-    .nav button.nav-item { border: 0; background: none; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 10px; font-weight: 700; color: var(--muted); cursor: pointer; padding: 0; }
-    .nav button.nav-item.active { color: var(--emerald); }
-    .nav button.fab { border: 0; width: 46px; height: 46px; border-radius: 15px; background: var(--emerald); color: #fff; margin: 0 auto; padding: 0; display: flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 8px 18px rgba(19, 122, 90, 0.28); }
-    .nav button.fab .ico { width: 21px; height: 21px; }
-  </style>
-</head>
-<body>
-<div class="phone">
-  <!-- 1. SPLASH -->
-  <section id="screen-splash" class="screen active splash-screen">
-    <div>
-      <div class="splash-header">
-        <div class="splash-brand">
-          <span class="splash-brand-mark"><span class="ico" data-icon="wallet"></span></span>
-          <span>RAMONEY</span>
-        </div>
-        <button class="lang-pill" data-lang-btn onclick="toggleLang()">ID | EN</button>
-      </div>
-
-      <div class="splash-hero-card">
-        <h1 class="splash-title" data-i18n="splashTitle">Take Control of Your Finances</h1>
-        <p class="splash-sub" data-i18n="splashSub">Catat pemasukan, pantau pengeluaran, dan kelola dompet bank Rupiah dalam satu aplikasi.</p>
-        <div class="splash-preview-strip">
-          <div class="splash-mini"><span data-i18n="totalBalance">Total Saldo</span><strong>IDR Multi-Bank</strong></div>
-          <div class="splash-mini"><span data-i18n="navAnalytics">Analisis</span><strong data-i18n="splashMiniRight">Grafik &amp; Budget</strong></div>
-        </div>
-      </div>
-    </div>
-
-    <div>
-      <button class="btn-emerald" data-i18n="getStarted" onclick="openAuth('register')">Get Started</button>
-      <button class="btn-soft" data-i18n="signIn" onclick="openAuth('login')">Sign in</button>
-      <p class="legal-copy">
-        <span data-i18n="agreePrefix">By continuing, you agree to our</span>
-        <span onclick="alert(t('termsMsg'))">Terms</span>
-        &amp;
-        <span onclick="alert(t('privacyMsg'))">Privacy Policy.</span>
-      </p>
-    </div>
-  </section>
-
-  <!-- 2. AUTH -->
-  <section id="screen-auth" class="screen">
-    <div class="auth-wrap">
-      <div class="auth-pill" id="auth-badge">RAMONEY • Sign in</div>
-      <h2 id="auth-title" style="font-size:28px;margin:14px 0 6px;color:var(--ink);letter-spacing:-0.5px">Masuk ke akunmu</h2>
-      <p id="auth-sub" style="font-size:13px;color:var(--muted);margin:0 0 12px">Gunakan nama dan PIN lokal yang tersimpan di browser ini.</p>
-      <form onsubmit="handleAuth(event)">
-        <label class="field-label" for="auth-name" data-i18n="nameLabel">Nama / Username</label>
-        <input id="auth-name" class="input-box" type="text" placeholder="ramadhanfsh" required />
-        <label class="field-label" for="auth-pin" data-i18n="pinLabel">PIN / Kata Sandi (min. 4 karakter)</label>
-        <input id="auth-pin" class="input-box" type="password" placeholder="••••" minlength="4" required />
-        <div id="auth-error" class="error-msg"></div>
-        <button class="btn-emerald" id="auth-submit" type="submit" style="margin-top:8px">Sign in</button>
-      </form>
-      <button class="btn-soft" type="button" data-i18n="demoLogin" onclick="loginDemo()">Masuk Cepat (Mode Demo)</button>
-      <button class="btn-soft" type="button" data-i18n="backSplash" onclick="go('splash')">Kembali ke Layar Awal</button>
-    </div>
-  </section>
-
-  <!-- 3. HOME -->
-  <section id="screen-home" class="screen">
-    <div class="top-bar">
-      <div>
-        <p id="greet-title" class="greet-title">Good Morning, ramadhanfsh</p>
-        <p class="greet-sub" data-i18n="homeSub">RAMONEY • Ringkasan kas &amp; transaksi</p>
-      </div>
-      <div class="top-actions">
-        <button class="lang-pill" data-lang-btn onclick="toggleLang()">ID | EN</button>
-        <button class="icon-btn" onclick="resetDemo()" title="Reset"><span class="ico" data-icon="refresh"></span></button>
-        <button class="icon-btn" onclick="logout()" title="Logout"><span class="ico" data-icon="logout"></span></button>
-      </div>
-    </div>
-
-    <div class="balance-card">
-      <div class="balance-top">
-        <span data-i18n="totalBalanceCard">Total Balance • IDR</span>
-        <span style="cursor:pointer" onclick="toggleHide()"><span class="ico" data-icon="eye"></span></span>
-      </div>
-      <div id="balance-display" class="balance-amount">Rp 0</div>
-      <div class="cashflow-grid">
-        <div class="cash-box"><span data-i18n="income">Pemasukan</span><strong id="home-income">Rp 0</strong></div>
-        <div class="cash-box"><span data-i18n="expense">Pengeluaran</span><strong id="home-expense">Rp 0</strong></div>
-      </div>
-    </div>
-
-    <div class="actions">
-      <div class="action-item" onclick="openModal('INCOME')"><div class="action-box"><span class="ico" data-icon="plus"></span></div><span data-i18n="actIn">Masuk</span></div>
-      <div class="action-item" onclick="openModal('EXPENSE')"><div class="action-box"><span class="ico" data-icon="send"></span></div><span data-i18n="actOut">Keluar</span></div>
-      <div class="action-item" onclick="go('wallets')"><div class="action-box"><span class="ico" data-icon="wallet"></span></div><span data-i18n="navWallets">Dompet</span></div>
-      <div class="action-item" onclick="go('analytics')"><div class="action-box"><span class="ico" data-icon="chart"></span></div><span data-i18n="navAnalytics">Analisis</span></div>
-    </div>
-
-    <div class="filter-row">
-      <button class="chip active" data-filter="ALL" onclick="setHomeFilter('ALL', this)">Semua</button>
-      <button class="chip" data-filter="INCOME" onclick="setHomeFilter('INCOME', this)">Pemasukan</button>
-      <button class="chip" data-filter="EXPENSE" onclick="setHomeFilter('EXPENSE', this)">Pengeluaran</button>
-      <input id="tx-search" class="input-box" style="margin:0;padding:7px 12px;font-size:12px;flex:1;min-width:120px" placeholder="Cari transaksi..." oninput="render()" />
-    </div>
-
-    <div class="section-head">
-      <h3 data-i18n="recentTx">Recent Transactions</h3>
-      <span style="font-size:12px;font-weight:700;color:var(--emerald);cursor:pointer" data-i18n="seeAll" onclick="go('wallets')">See All</span>
-    </div>
-    <div id="tx-list" class="tx-list"></div>
-  </section>
-
-  <!-- 4. ANALISIS -->
-  <section id="screen-analytics" class="screen">
-    <div class="top-bar">
-      <button class="icon-btn" onclick="go('home')"><span class="ico" data-icon="back"></span></button>
-      <h3 style="margin:0;font-weight:800;color:var(--ink)" data-i18n="analyticsTitle">Spending Analytics</h3>
-      <div class="top-actions">
-        <button class="lang-pill" data-lang-btn onclick="toggleLang()">ID | EN</button>
-        <button class="icon-btn" onclick="openBudgetModal()"><span class="ico" data-icon="settings"></span></button>
-      </div>
-    </div>
-
-    <div class="tabs">
-      <button class="tab active" data-type="EXPENSE" onclick="setChartType('EXPENSE', this)">Spending</button>
-      <button class="tab" data-type="INCOME" onclick="setChartType('INCOME', this)">Income</button>
-    </div>
-
-    <div class="kpi-pair">
-      <div class="kpi-soft">
-        <div style="font-size:12px;font-weight:600" data-i18n="spendingRatio">Rasio Spending</div>
-        <div id="kpi-ratio" style="font-size:24px;font-weight:800;margin-top:4px">0%</div>
-      </div>
-      <div class="kpi-emerald">
-        <div style="font-size:12px;opacity:.9" data-i18n="totalRecorded">Total Tercatat</div>
-        <div id="analytics-total" style="font-size:18px;font-weight:800;margin-top:6px">Rp 0</div>
-      </div>
-    </div>
-
-    <div class="card">
-      <div style="font-weight:800;margin-bottom:8px;color:var(--ink)" data-i18n="breakdownTitle">Spending Breakdown</div>
-      <div style="max-width:215px;margin:8px auto"><canvas id="donutChart"></canvas></div>
-    </div>
-
-    <div class="card">
-      <div style="font-weight:800;margin-bottom:10px;color:var(--ink)" data-i18n="overviewTitle">Monthly Overview (Jul–Dec)</div>
-      <canvas id="barChart" height="145"></canvas>
-    </div>
-
-    <div class="card">
-      <div class="section-head">
-        <h3 data-i18n="monthlyBudget">Monthly Budget</h3>
-        <span style="font-size:12px;font-weight:700;color:var(--emerald);cursor:pointer" data-i18n="editBtn" onclick="openBudgetModal()">Edit</span>
-      </div>
-      <div id="budget-list"></div>
-    </div>
-  </section>
-
-  <!-- 5. DOMPET -->
-  <section id="screen-wallets" class="screen">
-    <div class="top-bar">
-      <button class="icon-btn" onclick="go('home')"><span class="ico" data-icon="back"></span></button>
-      <h3 style="margin:0;font-weight:800;color:var(--ink)" data-i18n="walletsTitle">Linked Accounts</h3>
-      <div class="top-actions">
-        <button class="lang-pill" data-lang-btn onclick="toggleLang()">ID | EN</button>
-        <button class="icon-btn" onclick="openWalletModal()"><span class="ico" data-icon="plus"></span></button>
-      </div>
-    </div>
-
-    <div class="balance-card" style="margin-bottom:14px;padding:18px">
-      <div class="balance-top"><span data-i18n="totalWallets">Total Seluruh Dompet</span><span>IDR</span></div>
-      <div id="wallet-total-display" class="balance-amount" style="margin:6px 0 0">Rp 0</div>
-    </div>
-
-    <div id="wallet-list" class="wallet-grid"></div>
-  </section>
-
-  <!-- 6. AKUN -->
-  <section id="screen-profile" class="screen">
-    <div class="top-bar">
-      <button class="icon-btn" onclick="go('home')"><span class="ico" data-icon="back"></span></button>
-      <h3 style="margin:0;font-weight:800;color:var(--ink)" data-i18n="navProfile">Akun</h3>
-      <button class="lang-pill" data-lang-btn onclick="toggleLang()">ID | EN</button>
-    </div>
-
-    <div class="card" style="display:flex;align-items:center;gap:14px">
-      <div class="tx-avatar" style="width:52px;height:52px;border-radius:16px;font-size:18px;font-weight:800" id="profile-initial">R</div>
-      <div>
-        <div id="profile-name" style="font-weight:800;font-size:17px;color:var(--ink)">Pengguna</div>
-        <div id="profile-mode" style="font-size:12px;color:var(--muted)">Akun Lokal RAMONEY</div>
-      </div>
-    </div>
-
-    <div class="menu-list">
-      <button class="menu-row" onclick="go('wallets')"><span class="menu-left"><span class="ico" data-icon="wallet"></span><span data-i18n="walletsTitle">Linked Accounts</span></span><span>›</span></button>
-      <button class="menu-row" onclick="openBudgetModal()"><span class="menu-left"><span class="ico" data-icon="chart"></span><span data-i18n="budgetTargets">Budget Targets</span></span><span>›</span></button>
-      <button class="menu-row" onclick="exportCSV()"><span class="menu-left"><span class="ico" data-icon="doc"></span><span data-i18n="exportCsv">Export CSV</span></span><span>›</span></button>
-      <button class="menu-row" onclick="resetDemo()"><span class="menu-left"><span class="ico" data-icon="refresh"></span><span data-i18n="resetDemo">Reset Demo Data</span></span><span>›</span></button>
-      <button class="menu-row" style="color:var(--neg)" onclick="logout()"><span class="menu-left"><span class="ico" data-icon="logout"></span><span data-i18n="logout">Log Out</span></span><span>›</span></button>
-    </div>
-  </section>
-
-  <!-- MODAL TRANSAKSI -->
-  <div id="modal" class="modal" onclick="if(event.target===this)closeModal()">
-    <div class="sheet">
-      <h3 style="margin:0 0 10px;font-weight:800;color:var(--ink)" data-i18n="addTx">Tambah Transaksi</h3>
-      <select id="tx-type">
-        <option value="EXPENSE" data-i18n="optExpense">Pengeluaran (-)</option>
-        <option value="INCOME" data-i18n="optIncome">Pemasukan (+)</option>
-      </select>
-      <input id="tx-title" placeholder="Judul" />
-      <input id="tx-amount" type="number" placeholder="Nominal (IDR)" />
-      <input id="tx-date" type="date" />
-      <label class="field-label" for="tx-bank" data-i18n="bankLabel">Bank / Dompet</label>
-      <select id="tx-bank"></select>
-      <label class="field-label" for="tx-cat" data-i18n="catLabel">Kategori</label>
-      <select id="tx-cat">
-        <option>Food &amp; Drinks</option>
-        <option>Transport</option>
-        <option>Shopping</option>
-        <option>Bills &amp; Utilities</option>
-        <option>Salary</option>
-        <option>Others</option>
-      </select>
-      <button class="btn-emerald" data-i18n="saveBtn" onclick="saveTx()">Simpan</button>
-    </div>
-  </div>
-
-  <!-- MODAL DOMPET -->
-  <div id="wallet-modal" class="modal" onclick="if(event.target===this)closeWalletModal()">
-    <div class="sheet">
-      <h3 style="margin:0 0 10px;font-weight:800;color:var(--ink)" data-i18n="walletModalTitle">Tambah / Atur Dompet Bank</h3>
-      <label class="field-label" for="wallet-bank-select" data-i18n="bankNameLabel">Nama Bank / E-Wallet</label>
-      <select id="wallet-bank-select">
-        <option value="BCA">BCA</option><option value="MANDIRI">MANDIRI</option><option value="BANK JAGO">BANK JAGO</option>
-        <option value="SEABANK">SEABANK</option><option value="BRI">BRI</option><option value="BNI">BNI</option>
-        <option value="BTN">BTN</option><option value="PERMATA">PERMATA</option><option value="CIMB NIAGA">CIMB NIAGA</option>
-        <option value="BSI">BSI</option><option value="GOPAY">GOPAY</option><option value="OVO">OVO</option>
-        <option value="DANA">DANA</option><option value="SHOPEEPAY">SHOPEEPAY</option><option value="TUNAI">TUNAI</option>
-      </select>
-      <label class="field-label" for="wallet-label" data-i18n="walletLabelField">Label / Rekening</label>
-      <input id="wallet-label" placeholder="Tabungan Utama" />
-      <label class="field-label" for="wallet-opening" data-i18n="openingBalLabel">Saldo Awal (IDR)</label>
-      <input id="wallet-opening" type="number" placeholder="2500000" />
-      <button class="btn-emerald" data-i18n="saveWalletBtn" onclick="saveWallet()">Simpan Dompet</button>
-    </div>
-  </div>
-
-  <!-- MODAL BUDGET -->
-  <div id="budget-modal" class="modal" onclick="if(event.target===this)closeBudgetModal()">
-    <div class="sheet">
-      <h3 style="margin:0 0 10px;font-weight:800;color:var(--ink)" data-i18n="budgetModalTitle">Target Budget Bulanan</h3>
-      <label class="field-label" for="b-food">Food &amp; Drinks (IDR)</label>
-      <input id="b-food" type="number" />
-      <label class="field-label" for="b-transport">Transport (IDR)</label>
-      <input id="b-transport" type="number" />
-      <label class="field-label" for="b-bills">Bills &amp; Utilities (IDR)</label>
-      <input id="b-bills" type="number" />
-      <button class="btn-emerald" data-i18n="saveBudgetBtn" onclick="saveBudgets()">Simpan Budget</button>
-    </div>
-  </div>
-
-  <!-- BOTTOM NAV -->
-  <nav id="bottom-nav" class="nav" style="display:none">
-    <button id="nav-home" class="nav-item active" onclick="go('home')"><span class="ico" data-icon="home"></span><span data-i18n="navHome">Home</span></button>
-    <button id="nav-analytics" class="nav-item" onclick="go('analytics')"><span class="ico" data-icon="chart"></span><span data-i18n="navAnalytics">Analisis</span></button>
-    <button class="fab" onclick="openModal('EXPENSE')" title="Add"><span class="ico" data-icon="plus"></span></button>
-    <button id="nav-wallets" class="nav-item" onclick="go('wallets')"><span class="ico" data-icon="wallet"></span><span data-i18n="navWallets">Dompet</span></button>
-    <button id="nav-profile" class="nav-item" onclick="go('profile')"><span class="ico" data-icon="user"></span><span data-i18n="navProfile">Akun</span></button>
-  </nav>
-</div>
-
-<script>
-  const I18N = {
-    id: {
-      splashTitle: 'Take Control of Your Finances',
-      splashSub: 'Catat pemasukan, pantau pengeluaran, dan kelola dompet bank Rupiah dalam satu aplikasi.',
-      totalBalance: 'Total Saldo',
-      totalBalanceCard: 'Total Balance • IDR',
-      splashMiniRight: 'Grafik & Budget',
-      getStarted: 'Get Started',
-      signIn: 'Sign in',
-      agreePrefix: 'By continuing, you agree to our',
-      termsMsg: 'RAMONEY Terms: Data keuangan disimpan lokal di browser perangkat Anda.',
-      privacyMsg: 'RAMONEY Privacy Policy: Tidak ada pengiriman data ke server eksternal.',
-      nameLabel: 'Nama / Username',
-      pinLabel: 'PIN / Kata Sandi (min. 4 karakter)',
-      demoLogin: 'Masuk Cepat (Mode Demo)',
-      backSplash: 'Kembali ke Layar Awal',
-      authBadgeReg: 'RAMONEY • Create Account',
-      authBadgeLogin: 'RAMONEY • Sign in',
-      authTitleReg: 'Buat akun baru',
-      authTitleLogin: 'Masuk ke akunmu',
-      authSubReg: 'Simpan nama dan PIN lokal untuk mulai mencatat keuangan.',
-      authSubLogin: 'Gunakan nama dan PIN lokal yang tersimpan di browser ini.',
-      errPinLen: 'Isi nama dan PIN minimal 4 karakter.',
-      errPinMatch: 'PIN tidak sesuai.',
-      greeting: 'Good Morning',
-      homeSub: 'RAMONEY • Ringkasan kas & transaksi',
-      income: 'Pemasukan',
-      expense: 'Pengeluaran',
-      actIn: 'Masuk',
-      actOut: 'Keluar',
-      filterAll: 'Semua',
-      searchPlaceholder: 'Cari transaksi...',
-      recentTx: 'Recent Transactions',
-      seeAll: 'See All',
-      deleteBtn: 'Hapus',
-      emptyTx: 'Belum ada transaksi sesuai filter.',
-      analyticsTitle: 'Spending Analytics',
-      tabSpending: 'Spending',
-      tabIncome: 'Income',
-      spendingRatio: 'Rasio Spending',
-      totalRecorded: 'Total Tercatat',
-      breakdownTitle: 'Spending Breakdown',
-      overviewTitle: 'Monthly Overview (Jul–Des)',
-      monthlyBudget: 'Monthly Budget',
-      editBtn: 'Edit',
-      walletsTitle: 'Linked Accounts',
-      totalWallets: 'Total Seluruh Dompet',
-      setOpening: 'Atur Saldo Awal',
-      defaultWalletLabel: 'Dompet Transaksi',
-      budgetTargets: 'Budget Targets',
-      exportCsv: 'Export CSV',
-      resetDemo: 'Reset Demo Data',
-      logout: 'Log Out',
-      modeDemo: 'Mode Demo • RAMONEY',
-      modeLocal: 'Akun Lokal • RAMONEY',
-      addTx: 'Tambah Transaksi',
-      optExpense: 'Pengeluaran (-)',
-      optIncome: 'Pemasukan (+)',
-      titlePlaceholder: 'Judul (misal: Makan siang, Fee proyek)',
-      bankLabel: 'Bank / Dompet',
-      catLabel: 'Kategori',
-      saveBtn: 'Simpan',
-      walletModalTitle: 'Tambah / Atur Dompet Bank',
-      bankNameLabel: 'Nama Bank / E-Wallet',
-      walletLabelField: 'Label / Rekening',
-      openingBalLabel: 'Saldo Awal (IDR)',
-      saveWalletBtn: 'Simpan Dompet',
-      budgetModalTitle: 'Target Budget Bulanan',
-      saveBudgetBtn: 'Simpan Budget',
-      navHome: 'Home',
-      navAnalytics: 'Analisis',
-      navWallets: 'Dompet',
-      navProfile: 'Akun'
-    },
-    en: {
-      splashTitle: 'Take Control of Your Finances',
-      splashSub: 'Track income, monitor expenses, and manage your Rupiah bank wallets in one place.',
-      totalBalance: 'Total Balance',
-      totalBalanceCard: 'Total Balance • IDR',
-      splashMiniRight: 'Charts & Budget',
-      getStarted: 'Get Started',
-      signIn: 'Sign in',
-      agreePrefix: 'By continuing, you agree to our',
-      termsMsg: 'RAMONEY Terms: Financial data is stored locally in your browser.',
-      privacyMsg: 'RAMONEY Privacy Policy: No data is sent to external servers.',
-      nameLabel: 'Name / Username',
-      pinLabel: 'PIN / Password (min. 4 chars)',
-      demoLogin: 'Quick Access (Demo Mode)',
-      backSplash: 'Back to Welcome Screen',
-      authBadgeReg: 'RAMONEY • Create Account',
-      authBadgeLogin: 'RAMONEY • Sign in',
-      authTitleReg: 'Create a new account',
-      authTitleLogin: 'Sign in to your account',
-      authSubReg: 'Save a local name and PIN to start tracking finances.',
-      authSubLogin: 'Use the local name and PIN saved in this browser.',
-      errPinLen: 'Enter a name and PIN of at least 4 characters.',
-      errPinMatch: 'PIN does not match.',
-      greeting: 'Good Morning',
-      homeSub: 'RAMONEY • Cash summary & transactions',
-      income: 'Income',
-      expense: 'Expenses',
-      actIn: 'Income',
-      actOut: 'Expense',
-      filterAll: 'All',
-      searchPlaceholder: 'Search transactions...',
-      recentTx: 'Recent Transactions',
-      seeAll: 'See All',
-      deleteBtn: 'Delete',
-      emptyTx: 'No transactions match your filter.',
-      analyticsTitle: 'Spending Analytics',
-      tabSpending: 'Spending',
-      tabIncome: 'Income',
-      spendingRatio: 'Spending Ratio',
-      totalRecorded: 'Total Recorded',
-      breakdownTitle: 'Spending Breakdown',
-      overviewTitle: 'Monthly Overview (Jul–Dec)',
-      monthlyBudget: 'Monthly Budget',
-      editBtn: 'Edit',
-      walletsTitle: 'Linked Accounts',
-      totalWallets: 'Total All Wallets',
-      setOpening: 'Set Opening Balance',
-      defaultWalletLabel: 'Transaction Wallet',
-      budgetTargets: 'Budget Targets',
-      exportCsv: 'Export CSV',
-      resetDemo: 'Reset Demo Data',
-      logout: 'Log Out',
-      modeDemo: 'Demo Mode • RAMONEY',
-      modeLocal: 'Local Account • RAMONEY',
-      addTx: 'Add Transaction',
-      optExpense: 'Expense (-)',
-      optIncome: 'Income (+)',
-      titlePlaceholder: 'Title (e.g., Lunch, Project fee)',
-      bankLabel: 'Bank / Wallet',
-      catLabel: 'Category',
-      saveBtn: 'Save',
-      walletModalTitle: 'Add / Manage Bank Wallet',
-      bankNameLabel: 'Bank / E-Wallet Name',
-      walletLabelField: 'Label / Account',
-      openingBalLabel: 'Opening Balance (IDR)',
-      saveWalletBtn: 'Save Wallet',
-      budgetModalTitle: 'Monthly Budget Targets',
-      saveBudgetBtn: 'Save Budget',
-      navHome: 'Home',
-      navAnalytics: 'Analytics',
-      navWallets: 'Wallets',
-      navProfile: 'Account'
-    }
-  };
-
-  const ICONS = {
-    home: '<path d="M12 3 2 11h3v9h6v-6h2v6h6v-9h3L12 3z"/>',
-    user: '<circle cx="12" cy="7.5" r="4"/><path d="M4 20.5c0-3.8 3.6-6.5 8-6.5s8 2.7 8 6.5V21H4v-.5z"/>',
-    wallet: '<path d="M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2H4V6zm0 4h17v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8zm12.5 3a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z"/>',
-    chart: '<rect x="3" y="12" width="4" height="8" rx="1.5"/><rect x="10" y="6" width="4" height="14" rx="1.5"/><rect x="17" y="9" width="4" height="11" rx="1.5"/>',
-    plus: '<path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6V5z"/>',
-    send: '<path d="M3 12 21 4l-4.5 16-4.5-6-5 4 1.5-6H3z"/>',
-    income: '<path d="M11 19V7.8l-4.6 4.6L5 11l7-7 7 7-1.4 1.4L13 7.8V19h-2z"/>',
-    expense: '<path d="M13 5v11.2l4.6-4.6L19 13l-7 7-7-7 1.4-1.4L11 16.2V5h2z"/>',
-    eye: '<path d="M12 5C6.5 5 2.4 8.4 1 12c1.4 3.6 5.5 7 11 7s9.6-3.4 11-7c-1.4-3.6-5.5-7-11-7zm0 11a4 4 0 1 1 0-8 4 4 0 0 1 0 8z"/>',
-    back: '<path d="M15 6 9 12l6 6V6z"/>',
-    settings: '<path d="M19.4 13a7.6 7.6 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.6 7.6 0 0 0-1.7-1L15 2h-4l-.3 2.9a7.6 7.6 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.6 7.6 0 0 0 0 2L4.5 14.6l2 3.5 2.5-1a7.6 7.6 0 0 0 1.7 1L11 22h4l.3-2.9a7.6 7.6 0 0 0 1.7-1l2.5 1 2-3.5L19.4 13zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7z"/>',
-    doc: '<path d="M6 2h8l5 5v15H6V2zm7 2v4h4l-4-4z"/>',
-    refresh: '<path d="M17.6 6.4A7.9 7.9 0 0 0 4.2 10h2.2A5.9 5.9 0 1 1 6 14H4a8 8 0 1 0 13.6-7.6z"/>',
-    logout: '<path d="M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h5v-2H5V5h5V3zm7 5-1.4 1.4L17.2 11H9v2h8.2l-1.6 1.6L17 16l4-4-4-4z"/>'
-  };
-
-  const LANG_KEY = 'ramoney_lang_v1';
-  const TX_KEY = 'ramoney_tx_v3';
-  const WALLET_KEY = 'ramoney_wallets_v2';
-  const SESSION_KEY = 'ramoney_session_v1';
-  const ACCOUNTS_KEY = 'ramoney_accounts_v1';
-  const BUDGET_KEY = 'ramoney_budgets_v1';
-
-  const BANK_OPTIONS = ['BCA','MANDIRI','BANK JAGO','SEABANK','BRI','BNI','BTN','PERMATA','CIMB NIAGA','BSI','GOPAY','OVO','DANA','SHOPEEPAY','TUNAI'];
-  const defaultWallets = [
-    { bank: 'BCA', label: 'Rekening Utama', opening: 0 },
-    { bank: 'BANK JAGO', label: 'Kantong Harian', opening: 0 },
-    { bank: 'SEABANK', label: 'Tabungan Bunga', opening: 0 }
-  ];
-  const defaultBudgets = { 'Food & Drinks': 1500000, 'Transport': 800000, 'Bills & Utilities': 1000000 };
-  const seed = [
-    { id: 1, title: 'Salary', category: 'Salary', bank: 'BCA', type: 'INCOME', amount: 15000000, date: '2026-12-01' },
-    { id: 2, title: 'Kopi & Makan', category: 'Food & Drinks', bank: 'BANK JAGO', type: 'EXPENSE', amount: 85000, date: '2026-12-20' },
-    { id: 3, title: 'BBM & Parkir', category: 'Transport', bank: 'SEABANK', type: 'EXPENSE', amount: 120000, date: '2026-12-21' },
-    { id: 4, title: 'Internet Rumah', category: 'Bills & Utilities', bank: 'BCA', type: 'EXPENSE', amount: 350000, date: '2026-12-22' }
-  ];
-
-  let lang = localStorage.getItem(LANG_KEY) || 'id';
-  let wallets = JSON.parse(localStorage.getItem(WALLET_KEY) || 'null') || defaultWallets;
-  let tx = JSON.parse(localStorage.getItem(TX_KEY) || 'null') || seed;
-  let budgets = JSON.parse(localStorage.getItem(BUDGET_KEY) || 'null') || defaultBudgets;
-  let session = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null');
-  let accounts = JSON.parse(localStorage.getItem(ACCOUNTS_KEY) || '{}');
-  let authMode = 'login', homeFilter = 'ALL', hideBalance = false, chartType = 'EXPENSE', donut, bar;
-
-  const t = key => (I18N[lang] && I18N[lang][key]) || I18N.id[key] || key;
-  const fmt = n => 'Rp ' + Number(n || 0).toLocaleString(lang === 'en' ? 'en-US' : 'id-ID');
-
-  function applyI18n() {
-    document.documentElement.lang = lang;
-    document.querySelectorAll('[data-i18n]').forEach(el => {
-      el.textContent = t(el.getAttribute('data-i18n'));
-    });
-    document.querySelectorAll('[data-lang-btn]').forEach(btn => {
-      btn.textContent = lang === 'id' ? 'ID | EN' : 'EN | ID';
-    });
-    const search = document.getElementById('tx-search');
-    if (search) search.placeholder = t('searchPlaceholder');
-    const txTitle = document.getElementById('tx-title');
-    if (txTitle) txTitle.placeholder = t('titlePlaceholder');
-
-    document.querySelectorAll('.chip[data-filter]').forEach(btn => {
-      const f = btn.getAttribute('data-filter');
-      if (f === 'ALL') btn.textContent = t('filterAll');
-      if (f === 'INCOME') btn.textContent = t('income');
-      if (f === 'EXPENSE') btn.textContent = t('expense');
-    });
-
-    const tabs = document.querySelectorAll('#screen-analytics .tab');
-    if (tabs[0]) tabs[0].textContent = t('tabSpending');
-    if (tabs[1]) tabs[1].textContent = t('tabIncome');
-
-    syncAuthTexts();
+    return SafeArea(
+      child: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          const Text('Analytics Keuangan', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            children: ['Mingguan', 'Bulanan', 'Tahunan', 'Custom'].map((p) {
+              return ChoiceChip(
+                label: Text(p),
+                selected: period == p,
+                onSelected: (_) async {
+                  if (p == 'Custom') {
+                    final r = await showDateRangePicker(context: context, firstDate: DateTime(2020), lastDate: DateTime(2035));
+                    if (r != null) setState(() { customRange = r; period = p; });
+                  } else {
+                    setState(() => period = p);
+                  }
+                },
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 14),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                children: [
+                  _RowStat('Total Pemasukan', formatCurrency(income, code: cur), RamoneyColors.success),
+                  _RowStat('Total Pengeluaran', formatCurrency(expense, code: cur), RamoneyColors.expense),
+                  const Divider(),
+                  _RowStat('Selisih', formatCurrency(income - expense, code: cur), RamoneyColors.primary),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Pengeluaran per Kategori', style: TextStyle(fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 10),
+                  if (topCat.isEmpty)
+                    const Text('Belum ada data pengeluaran.')
+                  else
+                    ...topCat.map((e) {
+                      final pct = expense <= 0 ? 0.0 : e.value / expense;
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [Text(e.key), Text('${(pct * 100).toStringAsFixed(0)}% • ${formatCurrency(e.value, code: cur)}')],
+                            ),
+                            const SizedBox(height: 4),
+                            LinearProgressIndicator(value: pct, color: RamoneyColors.primary, backgroundColor: RamoneyColors.bgSoftBlue),
+                          ],
+                        ),
+                      );
+                    }),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
+}
 
-  function toggleLang() {
-    lang = lang === 'id' ? 'en' : 'id';
-    localStorage.setItem(LANG_KEY, lang);
-    applyI18n();
-    render();
-    if (document.getElementById('screen-analytics').classList.contains('active')) { renderCharts(); renderBudgets(); }
-    if (document.getElementById('screen-wallets').classList.contains('active')) renderWallets();
+class _RowStat extends StatelessWidget {
+  final String label;
+  final String value;
+  final Color color;
+  const _RowStat(this.label, this.value, this.color);
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Text(label), Text(value, style: TextStyle(fontWeight: FontWeight.w800, color: color))]),
+      );
+}
+
+// ============================================================================
+// 3. TRANSAKSI & RIWAYAT
+// ============================================================================
+class TransactionsTab extends StatefulWidget {
+  final RamoneyController controller;
+  const TransactionsTab({super.key, required this.controller});
+
+  @override
+  State<TransactionsTab> createState() => _TransactionsTabState();
+}
+
+class _TransactionsTabState extends State<TransactionsTab> {
+  String typeFilter = 'ALL';
+  String walletFilter = 'ALL';
+  String query = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.controller;
+    final list = c.transactions.where((t) {
+      if (typeFilter != 'ALL' && t.type != typeFilter) return false;
+      if (walletFilter != 'ALL' && t.walletId != walletFilter) return false;
+      if (query.isNotEmpty && !'${t.category} ${t.note} ${t.source}'.toLowerCase().contains(query.toLowerCase())) return false;
+      return true;
+    }).toList();
+
+    return Scaffold(
+      floatingActionButton: FloatingActionButton.extended(
+        backgroundColor: RamoneyColors.secondary,
+        foregroundColor: RamoneyColors.textPrimary,
+        onPressed: () => _openTxDialog(context, c, 'EXPENSE'),
+        icon: const Icon(Icons.add),
+        label: const Text('Catat'),
+      ),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            const Text('Riwayat Transaksi', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+            const SizedBox(height: 10),
+            TextField(
+              decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Cari kategori atau catatan...', border: OutlineInputBorder()),
+              onChanged: (v) => setState(() => query = v),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                ChoiceChip(label: const Text('Semua'), selected: typeFilter == 'ALL', onSelected: (_) => setState(() => typeFilter = 'ALL')),
+                const SizedBox(width: 6),
+                ChoiceChip(label: const Text('Masuk'), selected: typeFilter == 'INCOME', onSelected: (_) => setState(() => typeFilter = 'INCOME')),
+                const SizedBox(width: 6),
+                ChoiceChip(label: const Text('Keluar'), selected: typeFilter == 'EXPENSE', onSelected: (_) => setState(() => typeFilter = 'EXPENSE')),
+              ],
+            ),
+            const SizedBox(height: 8),
+            DropdownButtonFormField<String>(
+              value: walletFilter,
+              decoration: const InputDecoration(labelText: 'Filter Dompet', border: OutlineInputBorder()),
+              items: [
+                const DropdownMenuItem(value: 'ALL', child: Text('Semua Dompet')),
+                ...c.wallets.map((w) => DropdownMenuItem(value: w.id, child: Text(w.name))),
+              ],
+              onChanged: (v) => setState(() => walletFilter = v ?? 'ALL'),
+            ),
+            const SizedBox(height: 12),
+            ...list.map((t) {
+              final isInc = t.type == 'INCOME';
+              final walletName = c.walletById(t.walletId)?.name ?? 'Dompet';
+              return Card(
+                child: ListTile(
+                  title: Text('${t.category} • $walletName', style: const TextStyle(fontWeight: FontWeight.w700)),
+                  subtitle: Text('${DateFormat('dd/MM/yyyy').format(t.date)} ${t.note.isNotEmpty ? '• ${t.note}' : ''}'),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '${isInc ? '+' : '-'}${formatCurrency(t.amount, code: c.profile.currency)}',
+                        style: TextStyle(color: isInc ? RamoneyColors.success : RamoneyColors.expense, fontWeight: FontWeight.w800),
+                      ),
+                      PopupMenuButton<String>(
+                        onSelected: (v) async {
+                          if (v == 'edit') _openTxDialog(context, c, t.type, existing: t);
+                          if (v == 'delete') await c.deleteTransaction(t.id);
+                        },
+                        itemBuilder: (_) => const [
+                          PopupMenuItem(value: 'edit', child: Text('Edit')),
+                          PopupMenuItem(value: 'delete', child: Text('Hapus')),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }),
+          ],
+        ),
+      ),
+    );
   }
+}
 
-  function mountIcons() {
-    document.querySelectorAll('.ico[data-icon]').forEach(el => {
-      const k = el.getAttribute('data-icon');
-      el.innerHTML = `<svg viewBox="0 0 24 24" preserveAspectRatio="xMidYMid meet">${ICONS[k] || ICONS.doc}</svg>`;
-    });
+void _openTxDialog(BuildContext context, RamoneyController c, String initialType, {TxItem? existing}) {
+  String type = existing?.type ?? initialType;
+  String walletId = existing?.walletId ?? (c.wallets.isNotEmpty ? c.wallets.first.id : '');
+  String category = existing?.category ?? (type == 'INCOME' ? 'Gaji' : kExpenseCategories.first);
+  String source = existing?.source ?? kIncomeSources.first;
+  DateTime date = existing?.date ?? DateTime.now();
+  String? receiptPath = existing?.receiptPath;
+  final amountCtrl = TextEditingController(text: existing != null ? existing.amount.toStringAsFixed(0) : '');
+  final noteCtrl = TextEditingController(text: existing?.note ?? '');
+
+  showModalBottomSheet(
+    context: context,
+    isScrollControlled: true,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setModal) {
+        final cats = type == 'INCOME' ? kIncomeSources : kExpenseCategories;
+        if (!cats.contains(category)) category = cats.first;
+        return Padding(
+          padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(ctx).viewInsets.bottom + 16),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SegmentedButton<String>(
+                  segments: const [
+                    ButtonSegment(value: 'INCOME', label: Text('Pemasukan')),
+                    ButtonSegment(value: 'EXPENSE', label: Text('Pengeluaran')),
+                  ],
+                  selected: {type},
+                  onSelectionChanged: (s) => setModal(() => type = s.first),
+                ),
+                const SizedBox(height: 10),
+                TextField(controller: amountCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Nominal (IDR)', border: OutlineInputBorder())),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  value: category,
+                  decoration: const InputDecoration(labelText: 'Kategori', border: OutlineInputBorder()),
+                  items: cats.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
+                  onChanged: (v) => setModal(() => category = v ?? cats.first),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  value: walletId.isEmpty && c.wallets.isNotEmpty ? c.wallets.first.id : walletId,
+                  decoration: const InputDecoration(labelText: 'Dompet Terkait', border: OutlineInputBorder()),
+                  items: c.wallets.map((w) => DropdownMenuItem(value: w.id, child: Text('${w.name} (${formatCurrency(w.balance)})'))).toList(),
+                  onChanged: (v) => setModal(() => walletId = v ?? ''),
+                ),
+                const SizedBox(height: 10),
+                TextField(controller: noteCtrl, decoration: const InputDecoration(labelText: 'Catatan (opsional)', border: OutlineInputBorder())),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
+                        if (picked != null) setModal(() => receiptPath = picked.path);
+                      },
+                      icon: const Icon(Icons.photo),
+                      label: Text(receiptPath == null ? 'Bukti Foto' : 'Bukti Terpilih'),
+                    ),
+                    const Spacer(),
+                    FilledButton(
+                      onPressed: () async {
+                        try {
+                          final amt = double.tryParse(amountCtrl.text.replaceAll('.', '').replaceAll(',', '')) ?? 0;
+                          if (existing == null) {
+                            await c.addTransaction(
+                              walletId: walletId,
+                              type: type,
+                              amount: amt,
+                              category: category,
+                              source: source,
+                              note: noteCtrl.text,
+                              receiptPath: receiptPath,
+                              date: date,
+                            );
+                          } else {
+                            await c.updateTransaction(
+                              TxItem(
+                                id: existing.id,
+                                walletId: walletId,
+                                type: type,
+                                amount: amt,
+                                category: category,
+                                source: source,
+                                note: noteCtrl.text,
+                                receiptPath: receiptPath,
+                                date: date,
+                              ),
+                            );
+                          }
+                          if (ctx.mounted) Navigator.pop(ctx);
+                        } catch (e) {
+                          if (ctx.mounted) {
+                            ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(content: Text(e.toString())));
+                          }
+                        }
+                      },
+                      child: const Text('Simpan'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    ),
+  );
+}
+
+// ============================================================================
+// DOMPET VIEW (STACKED DECK + CRUD + TRANSFER)
+// ============================================================================
+class WalletsView extends StatelessWidget {
+  final RamoneyController controller;
+  const WalletsView({super.key, required this.controller});
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: controller,
+      builder: (context, _) {
+        final cards = controller.wallets.take(3).toList();
+        return Scaffold(
+          appBar: AppBar(
+            title: const Text('Dompet RAMONEY'),
+            actions: [
+              IconButton(icon: const Icon(Icons.swap_horiz), tooltip: 'Transfer', onPressed: () => _openTransferDialog(context, controller)),
+              IconButton(icon: const Icon(Icons.add), tooltip: 'Tambah Dompet', onPressed: () => _openAddWalletDialog(context, controller)),
+            ],
+          ),
+          body: ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              SizedBox(
+                height: 220,
+                child: Stack(
+                  alignment: Alignment.bottomCenter,
+                  children: [
+                    for (int i = 0; i < cards.length; i++)
+                      Positioned(
+                        bottom: 66 + (cards.length - 1 - i) * 34.0,
+                        left: 12,
+                        right: 12,
+                        child: Container(
+                          height: 76,
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                          decoration: BoxDecoration(
+                            color: i == 0 ? RamoneyColors.secondary : (i == 1 ? RamoneyColors.bgSoftBlue : RamoneyColors.primary),
+                            borderRadius: BorderRadius.circular(18),
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Text(cards[i].name, style: TextStyle(fontWeight: FontWeight.w700, color: i == 2 ? Colors.white : RamoneyColors.textPrimary)),
+                                  Text('${cards[i].provider} • ${maskAccount(cards[i].accountNumber)}', style: TextStyle(fontSize: 12, color: i == 2 ? Colors.white70 : RamoneyColors.textSecondary)),
+                                ],
+                              ),
+                              Text(formatCurrency(cards[i].balance, code: controller.profile.currency), style: TextStyle(fontWeight: FontWeight.w800, color: i == 2 ? Colors.white : RamoneyColors.textPrimary)),
+                            ],
+                          ),
+                        ),
+                      ),
+                    Container(
+                      height: 112,
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(color: RamoneyColors.textPrimary, borderRadius: BorderRadius.circular(24)),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          const Text('TOTAL SALDO', style: TextStyle(color: Colors.white70, fontSize: 11)),
+                          Text(formatCurrency(controller.totalBalance, code: controller.profile.currency), style: const TextStyle(color: RamoneyColors.secondary, fontSize: 24, fontWeight: FontWeight.w900)),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              ...controller.wallets.map((w) => Card(
+                    child: ListTile(
+                      title: Text('${w.name} (${w.provider})', style: const TextStyle(fontWeight: FontWeight.w700)),
+                      subtitle: Text('${w.type} • ${maskAccount(w.accountNumber)}'),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(formatCurrency(w.balance, code: controller.profile.currency), style: const TextStyle(fontWeight: FontWeight.w800)),
+                          IconButton(icon: const Icon(Icons.delete_outline), onPressed: () => controller.deleteWallet(w.id)),
+                        ],
+                      ),
+                    ),
+                  )),
+            ],
+          ),
+        );
+      },
+    );
   }
+}
 
-  const saveAll = () => {
-    localStorage.setItem(TX_KEY, JSON.stringify(tx));
-    localStorage.setItem(WALLET_KEY, JSON.stringify(wallets));
-    localStorage.setItem(BUDGET_KEY, JSON.stringify(budgets));
-  };
+void _openAddWalletDialog(BuildContext context, RamoneyController c) {
+  final nameCtrl = TextEditingController();
+  final accCtrl = TextEditingController();
+  final balCtrl = TextEditingController(text: '0');
+  String provider = 'BCA';
+  String type = 'BANK';
+  showDialog(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Tambah Dompet'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Nama Dompet')),
+          TextField(controller: accCtrl, decoration: const InputDecoration(labelText: 'No. Rekening / HP')),
+          TextField(controller: balCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Saldo Awal')),
+          DropdownButtonFormField<String>(
+            value: provider,
+            items: ['BCA', 'Mandiri', 'BRI', 'BNI', 'GoPay', 'DANA', 'SeaBank', 'Bank Jago', 'Cash'].map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
+            onChanged: (v) => provider = v ?? 'BCA',
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Batal')),
+        FilledButton(
+          onPressed: () async {
+            await c.addWallet(name: nameCtrl.text, provider: provider, type: type, accountNumber: accCtrl.text, initialBalance: double.tryParse(balCtrl.text) ?? 0);
+            if (ctx.mounted) Navigator.pop(ctx);
+          },
+          child: const Text('Simpan'),
+        ),
+      ],
+    ),
+  );
+}
 
-  function getBankBalance(bank) {
-    const w = wallets.find(i => i.bank === bank);
-    const opening = w ? Number(w.opening || 0) : 0;
-    const inc = tx.filter(t => t.bank === bank && t.type === 'INCOME').reduce((a, b) => a + b.amount, 0);
-    const exp = tx.filter(t => t.bank === bank && t.type === 'EXPENSE').reduce((a, b) => a + b.amount, 0);
-    return opening + inc - exp;
+void _openTransferDialog(BuildContext context, RamoneyController c) {
+  if (c.wallets.length < 2) return;
+  String fromId = c.wallets.first.id;
+  String toId = c.wallets[1].id;
+  final amtCtrl = TextEditingController();
+  showDialog(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Transfer Antar-Dompet'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          DropdownButtonFormField<String>(value: fromId, items: c.wallets.map((w) => DropdownMenuItem(value: w.id, child: Text('Dari: ${w.name}'))).toList(), onChanged: (v) => fromId = v ?? fromId),
+          DropdownButtonFormField<String>(value: toId, items: c.wallets.map((w) => DropdownMenuItem(value: w.id, child: Text('Ke: ${w.name}'))).toList(), onChanged: (v) => toId = v ?? toId),
+          TextField(controller: amtCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Nominal')),
+        ],
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Batal')),
+        FilledButton(
+          onPressed: () async {
+            try {
+              await c.transferWallet(fromId: fromId, toId: toId, amount: double.tryParse(amtCtrl.text) ?? 0);
+              if (ctx.mounted) Navigator.pop(ctx);
+            } catch (e) {
+              if (ctx.mounted) ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(content: Text(e.toString())));
+            }
+          },
+          child: const Text('Transfer'),
+        ),
+      ],
+    ),
+  );
+}
+
+// ============================================================================
+// 4. TARGET TABUNGAN
+// ============================================================================
+class GoalsTab extends StatelessWidget {
+  final RamoneyController controller;
+  const GoalsTab({super.key, required this.controller});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = controller;
+    return Scaffold(
+      floatingActionButton: FloatingActionButton.extended(
+        backgroundColor: RamoneyColors.primary,
+        foregroundColor: Colors.white,
+        onPressed: () => _openAddGoal(context, c),
+        icon: const Icon(Icons.add),
+        label: const Text('Target'),
+      ),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            const Text('Target Tabungan', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+            const SizedBox(height: 12),
+            ...c.goals.map((g) {
+              final pct = (g.progress * 100).toStringAsFixed(0);
+              return Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text('${g.title} (${g.category})', style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
+                          IconButton(icon: const Icon(Icons.delete_outline), onPressed: () => c.deleteGoal(g.id)),
+                        ],
+                      ),
+                      Text('Terkumpul: ${formatCurrency(g.savedAmount)} / ${formatCurrency(g.targetAmount)} ($pct%)'),
+                      Text('Sisa: ${formatCurrency(g.remaining)}', style: const TextStyle(color: RamoneyColors.textSecondary, fontSize: 12)),
+                      const SizedBox(height: 8),
+                      LinearProgressIndicator(value: g.progress, color: RamoneyColors.success, backgroundColor: RamoneyColors.bgSoftBlue),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          FilledButton(onPressed: () => _openAdjustGoal(context, c, g, true), child: const Text('+ Setor')),
+                          const SizedBox(width: 8),
+                          OutlinedButton(onPressed: () => _openAdjustGoal(context, c, g, false), child: const Text('- Tarik')),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }),
+          ],
+        ),
+      ),
+    );
   }
+}
 
-  function populateBankSelect() {
-    const activeBanks = [...new Set([...wallets.map(w => w.bank), ...BANK_OPTIONS])];
-    document.getElementById('tx-bank').innerHTML = activeBanks.map(b => `<option value="${b}">${b}</option>`).join('');
+void _openAddGoal(BuildContext context, RamoneyController c) {
+  final titleCtrl = TextEditingController();
+  final targetCtrl = TextEditingController();
+  String cat = kGoalCategories.first;
+  showDialog(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Target Tabungan Baru'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(controller: titleCtrl, decoration: const InputDecoration(labelText: 'Nama Target')),
+          TextField(controller: targetCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Target Nominal')),
+          DropdownButtonFormField<String>(value: cat, items: kGoalCategories.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(), onChanged: (v) => cat = v ?? cat),
+        ],
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Batal')),
+        FilledButton(
+          onPressed: () async {
+            await c.addGoal(title: titleCtrl.text, category: cat, targetAmount: double.tryParse(targetCtrl.text) ?? 0);
+            if (ctx.mounted) Navigator.pop(ctx);
+          },
+          child: const Text('Simpan'),
+        ),
+      ],
+    ),
+  );
+}
+
+void _openAdjustGoal(BuildContext context, RamoneyController c, SavingGoal goal, bool isDeposit) {
+  if (c.wallets.isEmpty) return;
+  String walletId = c.wallets.first.id;
+  final amtCtrl = TextEditingController();
+  showDialog(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: Text(isDeposit ? 'Tambah Tabungan' : 'Kurangi Dana Target'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          DropdownButtonFormField<String>(value: walletId, items: c.wallets.map((w) => DropdownMenuItem(value: w.id, child: Text('${w.name} (${formatCurrency(w.balance)})'))).toList(), onChanged: (v) => walletId = v ?? walletId),
+          TextField(controller: amtCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Nominal')),
+        ],
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Batal')),
+        FilledButton(
+          onPressed: () async {
+            try {
+              final raw = double.tryParse(amtCtrl.text) ?? 0;
+              final reached = await c.adjustGoal(goalId: goal.id, walletId: walletId, delta: isDeposit ? raw : -raw);
+              if (ctx.mounted) {
+                Navigator.pop(ctx);
+                if (reached) {
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Selamat! Target "${goal.title}" tercapai!')));
+                }
+              }
+            } catch (e) {
+              if (ctx.mounted) ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(content: Text(e.toString())));
+            }
+          },
+          child: const Text('Konfirmasi'),
+        ),
+      ],
+    ),
+  );
+}
+
+// ============================================================================
+// 5. PROFIL & PENGATURAN
+// ============================================================================
+class ProfileTab extends StatelessWidget {
+  final RamoneyController controller;
+  const ProfileTab({super.key, required this.controller});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = controller.profile;
+    return SafeArea(
+      child: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          const Text('Profil & Pengaturan', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+          const SizedBox(height: 12),
+          Card(
+            child: ListTile(
+              leading: CircleAvatar(
+                backgroundColor: RamoneyColors.primary,
+                backgroundImage: p.avatarPath != null ? FileImage(File(p.avatarPath!)) : null,
+                child: p.avatarPath == null ? const Icon(Icons.person, color: Colors.white) : null,
+              ),
+              title: Text(p.name, style: const TextStyle(fontWeight: FontWeight.w700)),
+              subtitle: Text(p.email),
+              trailing: IconButton(
+                icon: const Icon(Icons.photo_camera),
+                onPressed: () async {
+                  final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
+                  if (picked != null) await controller.updateProfile(name: p.name, email: p.email, avatarPath: picked.path);
+                },
+              ),
+            ),
+          ),
+          SwitchListTile(
+            title: const Text('Tema Gelap (Dark Mode)'),
+            value: p.darkMode,
+            onChanged: (v) => controller.updatePreferences(darkMode: v),
+          ),
+          SwitchListTile(
+            title: const Text('Notifikasi Target & Transaksi'),
+            value: p.notifications,
+            onChanged: (v) => controller.updatePreferences(notifications: v),
+          ),
+          ListTile(
+            title: const Text('Mata Uang'),
+            subtitle: Text(p.currency),
+            trailing: DropdownButton<String>(
+              value: p.currency,
+              items: const [
+                DropdownMenuItem(value: 'IDR', child: Text('IDR (Rp)')),
+                DropdownMenuItem(value: 'USD', child: Text('USD (\$)')),
+              ],
+              onChanged: (v) => controller.updatePreferences(currency: v),
+            ),
+          ),
+          const SizedBox(height: 16),
+          OutlinedButton.icon(
+            onPressed: controller.logout,
+            icon: const Icon(Icons.logout, color: RamoneyColors.expense),
+            label: const Text('Logout', style: TextStyle(color: RamoneyColors.expense)),
+          ),
+        ],
+      ),
+    );
   }
-
-  function go(screen) {
-    const prot = ['home', 'analytics', 'wallets', 'profile'];
-    if (prot.includes(screen) && !session) screen = 'splash';
-    document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
-    document.getElementById('screen-' + screen).classList.add('active');
-    document.getElementById('bottom-nav').style.display = prot.includes(screen) ? 'grid' : 'none';
-    prot.forEach(id => { const b = document.getElementById('nav-' + id); if (b) b.classList.toggle('active', screen === id); });
-    render();
-    if (screen === 'analytics') { renderCharts(); renderBudgets(); }
-    if (screen === 'wallets') renderWallets();
-  }
-
-  function syncAuthTexts() {
-    const isReg = authMode === 'register';
-    document.getElementById('auth-badge').textContent = t(isReg ? 'authBadgeReg' : 'authBadgeLogin');
-    document.getElementById('auth-title').textContent = t(isReg ? 'authTitleReg' : 'authTitleLogin');
-    document.getElementById('auth-sub').textContent = t(isReg ? 'authSubReg' : 'authSubLogin');
-    document.getElementById('auth-submit').textContent = t(isReg ? 'getStarted' : 'signIn');
-  }
-
-  function openAuth(mode) {
-    authMode = mode;
-    document.getElementById('auth-error').textContent = '';
-    syncAuthTexts();
-    go('auth');
-  }
-  function setSession(u) { session = u; localStorage.setItem(SESSION_KEY, JSON.stringify(session)); go('home'); }
-  function handleAuth(e) {
-    e.preventDefault();
-    const name = document.getElementById('auth-name').value.trim(), pin = document.getElementById('auth-pin').value;
-    const err = document.getElementById('auth-error');
-    if (!name || pin.length < 4) return (err.textContent = t('errPinLen'));
-    if (authMode === 'register') { accounts[name.toLowerCase()] = { name, pin }; localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(accounts)); }
-    else { const s = accounts[name.toLowerCase()]; if (s && s.pin !== pin) return (err.textContent = t('errPinMatch')); }
-    err.textContent = '';
-    setSession({ name, mode: authMode === 'register' ? 'registered' : 'local' });
-  }
-  function loginDemo() { setSession({ name: 'ramadhanfsh', mode: 'demo' }); }
-  function logout() { session = null; localStorage.removeItem(SESSION_KEY); go('splash'); }
-
-  function openModal(type) { if (!session) return go('splash'); populateBankSelect(); document.getElementById('tx-type').value = type; document.getElementById('tx-date').value = new Date().toISOString().slice(0, 10); document.getElementById('modal').classList.add('open'); }
-  function closeModal() { document.getElementById('modal').classList.remove('open'); }
-  function openWalletModal(bank = 'BCA') {
-    if (!session) return go('splash');
-    const w = wallets.find(i => i.bank === bank);
-    document.getElementById('wallet-bank-select').value = bank;
-    document.getElementById('wallet-label').value = w ? w.label : '';
-    document.getElementById('wallet-opening').value = w ? w.opening : 0;
-    document.getElementById('wallet-modal').classList.add('open');
-  }
-  function closeWalletModal() { document.getElementById('wallet-modal').classList.remove('open'); }
-  function openBudgetModal() {
-    if (!session) return go('splash');
-    document.getElementById('b-food').value = budgets['Food & Drinks'] || 0;
-    document.getElementById('b-transport').value = budgets['Transport'] || 0;
-    document.getElementById('b-bills').value = budgets['Bills & Utilities'] || 0;
-    document.getElementById('budget-modal').classList.add('open');
-  }
-  function closeBudgetModal() { document.getElementById('budget-modal').classList.remove('open'); }
-
-  function saveTx() {
-    const type = document.getElementById('tx-type').value, title = document.getElementById('tx-title').value.trim() || 'Transaction';
-    const amount = Math.abs(Number(document.getElementById('tx-amount').value || 0));
-    const date = document.getElementById('tx-date').value || new Date().toISOString().slice(0, 10);
-    const bank = document.getElementById('tx-bank').value, category = document.getElementById('tx-cat').value;
-    if (!amount) return;
-    if (!wallets.some(w => w.bank === bank)) wallets.push({ bank, label: t('defaultWalletLabel'), opening: 0 });
-    tx.unshift({ id: Date.now(), title, category, bank, type, amount, date });
-    saveAll(); document.getElementById('tx-title').value = ''; document.getElementById('tx-amount').value = ''; closeModal();
-    render(); if (document.getElementById('screen-analytics').classList.contains('active')) { renderCharts(); renderBudgets(); }
-    if (document.getElementById('screen-wallets').classList.contains('active')) renderWallets();
-  }
-  function deleteTx(id) { tx = tx.filter(t => t.id !== id); saveAll(); render(); renderWallets(); renderCharts(); renderBudgets(); }
-
-  function saveWallet() {
-    const bank = document.getElementById('wallet-bank-select').value, label = document.getElementById('wallet-label').value.trim() || t('defaultWalletLabel');
-    const opening = Number(document.getElementById('wallet-opening').value || 0);
-    const i = wallets.findIndex(w => w.bank === bank);
-    if (i >= 0) wallets[i] = { bank, label, opening }; else wallets.push({ bank, label, opening });
-    saveAll(); closeWalletModal(); render(); renderWallets();
-  }
-  function removeWallet(bank) { wallets = wallets.filter(w => w.bank !== bank); saveAll(); render(); renderWallets(); }
-
-  function saveBudgets() {
-    budgets = {
-      'Food & Drinks': Number(document.getElementById('b-food').value || 0),
-      'Transport': Number(document.getElementById('b-transport').value || 0),
-      'Bills & Utilities': Number(document.getElementById('b-bills').value || 0)
-    };
-    saveAll(); closeBudgetModal(); renderBudgets();
-  }
-
-  function exportCSV() {
-    const rows = [['id','date','title','category','bank','type','amount'], ...tx.map(t => [t.id, t.date, `"${t.title}"`, t.category, t.bank, t.type, t.amount])];
-    const blob = new Blob([rows.map(r => r.join(',')).join('\n')], { type: 'text/csv;charset=utf-8;' });
-    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'ramoney-transactions.csv'; a.click();
-  }
-
-  function setHomeFilter(f, el) { homeFilter = f; document.querySelectorAll('.chip').forEach(c => c.classList.remove('active')); el.classList.add('active'); render(); }
-  function toggleHide() { hideBalance = !hideBalance; render(); renderWallets(); }
-  function resetDemo() { tx = [...seed]; wallets = [...defaultWallets]; budgets = { ...defaultBudgets }; saveAll(); render(); renderWallets(); renderCharts(); renderBudgets(); }
-
-  function getTotalBalance() {
-    const opening = wallets.reduce((a, b) => a + Number(b.opening || 0), 0);
-    return opening + tx.filter(t => t.type === 'INCOME').reduce((a, b) => a + b.amount, 0) - tx.filter(t => t.type === 'EXPENSE').reduce((a, b) => a + b.amount, 0);
-  }
-
-  function render() {
-    if (session) {
-      document.getElementById('greet-title').textContent = `${t('greeting')}, ${session.name}`;
-      document.getElementById('profile-name').textContent = session.name;
-      document.getElementById('profile-initial').textContent = session.name[0].toUpperCase();
-      document.getElementById('profile-mode').textContent = session.mode === 'demo' ? t('modeDemo') : t('modeLocal');
-    }
-    const inc = tx.filter(t => t.type === 'INCOME').reduce((a, b) => a + b.amount, 0);
-    const exp = tx.filter(t => t.type === 'EXPENSE').reduce((a, b) => a + b.amount, 0);
-    document.getElementById('balance-display').textContent = hideBalance ? 'Rp •••••••' : fmt(getTotalBalance());
-    document.getElementById('home-income').textContent = hideBalance ? '•••' : fmt(inc);
-    document.getElementById('home-expense').textContent = hideBalance ? '•••' : fmt(exp);
-
-    const q = (document.getElementById('tx-search')?.value || '').toLowerCase();
-    const filtered = tx.filter(t => (homeFilter === 'ALL' || t.type === homeFilter) && (!q || t.title.toLowerCase().includes(q) || t.category.toLowerCase().includes(q) || (t.bank || '').toLowerCase().includes(q)));
-    document.getElementById('tx-list').innerHTML = filtered.slice(0, 10).map(t => `
-      <div class="tx-item">
-        <div class="tx-left">
-          <div class="tx-avatar ${t.type === 'INCOME' ? '' : 'exp'}"><span class="ico" data-icon="${t.type === 'INCOME' ? 'income' : 'expense'}"></span></div>
-          <div style="min-width:0">
-            <div class="tx-name">${t.title}</div>
-            <div class="tx-meta">${t.category} • ${t.bank || 'BCA'} • ${t.date}</div>
-          </div>
-        </div>
-        <div class="tx-right">
-          <div class="tx-amt ${t.type === 'INCOME' ? 'pos' : 'neg'}">${t.type === 'INCOME' ? '+' : '-'}${fmt(t.amount)}</div>
-          <button class="del-link" onclick="deleteTx(${t.id})">${t('deleteBtn')}</button>
-        </div>
-      </div>
-    `).join('') || `<div class="card" style="text-align:center;color:var(--muted)">${t('emptyTx')}</div>`;
-    mountIcons();
-  }
-
-  function renderWallets() {
-    document.getElementById('wallet-total-display').textContent = hideBalance ? 'Rp •••••••' : fmt(getTotalBalance());
-    const keys = [...new Set([...wallets.map(w => w.bank), ...tx.map(t => t.bank).filter(Boolean)])];
-    document.getElementById('wallet-list').innerHTML = keys.map((bank, idx) => {
-      const m = wallets.find(w => w.bank === bank) || { bank, label: t('defaultWalletLabel'), opening: 0 };
-      return `
-        <div class="bank-card ${idx % 2 ? 'alt' : ''}">
-          <div>
-            <span class="bank-tag">${bank}</span>
-            <div style="font-size:13px;opacity:.85">${m.label}</div>
-            <div style="font-size:21px;font-weight:800;margin-top:4px">${hideBalance ? 'Rp •••••••' : fmt(getBankBalance(bank))}</div>
-            <div class="bank-actions">
-              <button class="mini-btn" onclick="openWalletModal('${bank}')">${t('setOpening')}</button>
-              <button class="mini-btn ghost" onclick="removeWallet('${bank}')">${t('deleteBtn')}</button>
-            </div>
-          </div>
-          <span class="ico" style="width:28px;height:28px" data-icon="wallet"></span>
-        </div>`;
-    }).join('');
-    mountIcons();
-  }
-
-  function renderBudgets() {
-    const el = document.getElementById('budget-list');
-    el.innerHTML = Object.entries(budgets).map(([cat, limit]) => {
-      const spent = tx.filter(t => t.type === 'EXPENSE' && t.category === cat).reduce((a, b) => a + b.amount, 0);
-      const pct = limit ? Math.min(100, Math.round((spent / limit) * 100)) : 0;
-      return `
-        <div class="budget-row">
-          <div class="budget-head"><span>${cat}</span><span>${fmt(spent)} / ${fmt(limit || 0)} (${pct}%)</span></div>
-          <div class="bar-track"><div class="bar-fill ${pct >= 90 ? 'warn' : ''}" style="width:${pct}%"></div></div>
-        </div>`;
-    }).join('');
-  }
-
-  function setChartType(type, el) { chartType = type; document.querySelectorAll('.tab').forEach(b => b.classList.remove('active')); el.classList.add('active'); renderCharts(); }
-  function renderCharts() {
-    const filtered = tx.filter(t => t.type === chartType);
-    document.getElementById('analytics-total').textContent = fmt(filtered.reduce((a, b) => a + b.amount, 0));
-    const exp = tx.filter(t => t.type === 'EXPENSE').reduce((a, b) => a + b.amount, 0);
-    const inc = tx.filter(t => t.type === 'INCOME').reduce((a, b) => a + b.amount, 0);
-    document.getElementById('kpi-ratio').textContent = inc ? `${Math.round((exp / inc) * 100)}%` : '0%';
-    const byCat = {}; filtered.forEach(t => byCat[t.category] = (byCat[t.category] || 0) + t.amount);
-    if (donut) donut.destroy();
-    donut = new Chart(document.getElementById('donutChart'), {
-      type: 'doughnut',
-      data: { labels: Object.keys(byCat).length ? Object.keys(byCat) : ['Empty'], datasets: [{ data: Object.values(byCat).length ? Object.values(byCat) : [1], backgroundColor: ['#137A5A','#22A079','#63C5A5','#B8E4D5','#E2F1EC'], borderWidth: 0 }] },
-      options: { cutout: '72%', plugins: { legend: { position: 'bottom' } } }
-    });
-    const months = ['07','08','09','10','11','12'], mLabels = lang === 'en' ? ['Jul','Aug','Sep','Oct','Nov','Dec'] : ['Jul','Agu','Sep','Okt','Nov','Des'];
-    if (bar) bar.destroy();
-    bar = new Chart(document.getElementById('barChart'), {
-      type: 'bar',
-      data: { labels: mLabels, datasets: [{ data: months.map(m => tx.filter(t => t.type === chartType && (t.date || '').slice(5, 7) === m).reduce((a, b) => a + b.amount, 0)), backgroundColor: '#137A5A', borderRadius: 8 }] },
-      options: { plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true } } }
-    });
-  }
-
-  mountIcons();
-  populateBankSelect();
-  applyI18n();
-  if (session) go('home'); else render();
-</script>
-</body>
-</html>
+}
